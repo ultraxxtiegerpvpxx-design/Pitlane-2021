@@ -26,8 +26,6 @@ APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
 LOCAL_SCRIPT = APP_DIR / "pitlane_2021.py"
 
 # --- GitHub Online-Updater Konfiguration ---
-# Beispiel: "https://raw.githubusercontent.com/DEIN_NAME/pitlane-2021/main/pitlane_2021.py"
-# Du kannst auch eine normale GitHub-Datei-URL einfügen (github.com/.../blob/...), sie wird automatisch umgewandelt!
 DEFAULT_UPDATE_URL = ""
 
 BASE = Path.home() / "Pitlane2021"
@@ -36,8 +34,8 @@ BACKUP = BASE / "backup"
 CONFIG = BASE / "config.json"
 MANIFEST = BASE / "manifest.json"  # welche Spieldateien gerade verändert sind
 STEAM_ID = "1134570"  # F1 2021 auf Steam
-MOD_URL = "https://www.overtake.gg/downloads/categories/f1-2021.223/"
-LOGIN_URL = "https://www.overtake.gg/login/"
+MOD_URL = "https://overtake.gg"
+LOGIN_URL = "https://overtake.gg"
 
 DOWNLOADS = BASE / "downloads"  # je Download eine Statusdatei
 TARGET = APP_DIR / "mods"       # Ordner "mods" neben dem Launcher
@@ -63,7 +61,7 @@ def current_code_bytes() -> bytes:
 
 
 def normalize_github_url(url: str) -> str:
-    """Wandelt normale github.com/blob-Links automatisch in raw.githubusercontent.com-Links um."""
+    """Wandelt normale https://github.com-Links automatisch in Raw-Links um."""
     url = (url or "").strip()
     if not url:
         return ""
@@ -210,6 +208,25 @@ def load_font(root):
         FONT = new[0]
 
 
+def round_rect(canvas, x1, y1, x2, y2, r, **kwargs):
+    """Zeichnet ein abgerundetes Rechteck (Pill) auf ein Tkinter-Canvas."""
+    points = [
+        x1 + r, y1,
+        x2 - r, y1,
+        x2, y1,
+        x2, y1 + r,
+        x2, y2 - r,
+        x2, y2,
+        x2 - r, y2,
+        x1 + r, y2,
+        x1, y2,
+        x1, y2 - r,
+        x1, y1 + r,
+        x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
 class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -223,6 +240,8 @@ class Launcher(tk.Tk):
             "topmost": False,
             "update_url": DEFAULT_UPDATE_URL,
             "auto_update_check": True,
+            "categories": [],
+            "mod_categories": {},
             **load(CONFIG, {}),
         }
         if not self.cfg.get("update_url") and DEFAULT_UPDATE_URL:
@@ -232,6 +251,12 @@ class Launcher(tk.Tk):
         if not self.cfg.get("profiles"):
             self.cfg["profiles"] = {"Default": list(self.cfg["enabled"])}
             self.cfg["profile"] = "Default"
+        self.cfg.setdefault("categories", [])
+        self.cfg.setdefault("mod_categories", {})
+        self.active_category = "ALL"
+        self.status_filter = "ALL"   # ALL | ON | OFF | PROBLEMS
+        self.collapsed_categories = set()
+
         self.option_add("*Font", (FONT, 10))
         self.title("Pitlane 2021")
         self.configure(bg=BG)
@@ -252,33 +277,28 @@ class Launcher(tk.Tk):
         tk.Label(top, text="PITLANE 2021", bg=BAR, fg=TEXT,
                  font=(FONT, 15, "bold italic")).pack(side="left", padx=16)
 
-        # Update-Button rechts in der Kopfleiste (erscheint automatisch bei lokalem oder GitHub-Update)
         self.update_btn = tk.Button(
             top, text="⬆  UPDATE VERFÜGBAR", command=self.apply_update,
             bg="#2ecc71", fg="#0f1115", activebackground="#27ae60", activeforeground="#0f1115",
             relief="flat", bd=0, font=(FONT, 9, "bold"), padx=12, pady=6, cursor="hand2"
         )
 
-        # Fußleiste: Spielordner, Vanilla-Start und Hauptstart
+        # Fußleiste
         bottom = tk.Frame(self, bg=BAR)
         bottom.pack(side="bottom", fill="x")
         play = self.button(bottom, "▶  F1 2021 starten", self.play, accent=True)
         play.config(font=(FONT, 13, "bold"), padx=32, pady=14)
         play.pack(side="right")
-
         vanilla = self.button(bottom, "Vanilla starten", self.play_vanilla)
         vanilla.config(pady=14)
         vanilla.pack(side="right", padx=(0, 8))
-
         self.button(bottom, "Spielordner", self.choose_game).pack(side="left", padx=(10, 4))
         self.button(bottom, "📂", self.open_game_folder).pack(side="left", padx=(0, 10))
         self.status = tk.Label(bottom, bg=BAR, fg=MUTED, font=(FONT, 9))
         self.status.pack(side="left")
-
         content = tk.Frame(self, bg=BG, padx=12, pady=12)
         content.pack(fill="both", expand=True)
         self.pages = {name: tk.Frame(content, bg=BG) for name in ("Mods", "Downloads", "Optionen")}
-
         nav = tk.Frame(top, bg=BAR)
         nav.pack(side="left", padx=20)
         self.nav_buttons = {}
@@ -290,26 +310,29 @@ class Launcher(tk.Tk):
             item.config(bg=BAR, width=11)
             item.pack(side="left", padx=2, pady=4)
             self.nav_buttons[name] = item
-
         # Mods-Seite
         head = self.header(self.pages["Mods"], "Mods")
         self.profile_label = tk.Label(head, bg=BG, fg=MUTED, font=(FONT, 10))
         self.profile_label.pack(side="left", padx=12)
-
         self.button(head, "⟳  Aktualisieren", self.reload_mods).pack(side="right")
+        self.conflict_btn = self.button(head, "⚠  Check Conflicts", self.check_all_conflicts)
+        self.conflict_btn.pack(side="right", padx=(0, 6))
         self.button(head, "+ Mod aus Datei", self.install).pack(side="right", padx=(0, 6))
-
         self.rail = tk.Frame(self.pages["Mods"], bg=CARD, padx=6, pady=6)
         self.rail.pack(side="left", fill="y", padx=(0, 10))
-
         self.selected = None
         self.panel = tk.Frame(self.pages["Mods"], bg=CARD, width=320, padx=14, pady=12)
         self.panel.pack(side="right", fill="y", padx=(10, 0))
         self.panel.pack_propagate(False)
-
         center = tk.Frame(self.pages["Mods"], bg=BG)
         center.pack(fill="both", expand=True)
-
+        # Swofty-Status-Filterleiste (All | On | Off | Problems)
+        self.filter_bar = tk.Frame(center, bg=BG)
+        self.filter_bar.pack(fill="x", pady=(0, 6))
+        # Kategorie-Leiste
+        self.cat_bar = tk.Frame(center, bg=BG)
+        self.cat_bar.pack(fill="x", pady=(0, 6))
+        # Such- & Aktionsleiste
         search_box = tk.Frame(center, bg=CARD, padx=8, pady=4)
         search_box.pack(fill="x", pady=(0, 8))
         tk.Label(search_box, text="🔍", bg=CARD, fg=MUTED).pack(side="left")
@@ -319,19 +342,16 @@ class Launcher(tk.Tk):
         self.button(search_box, "✕", lambda: self.search_var.set("")).pack(side="left")
         self.button(search_box, "Alle aus", self.disable_all).pack(side="right", padx=(4, 0))
         self.button(search_box, "Alle an", self.enable_all).pack(side="right")
-
         self.list = tk.Canvas(center, bg=BG, highlightthickness=0)
         scroll = ttk.Scrollbar(center, command=self.list.yview)
         self.list.config(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.list.pack(fill="both", expand=True)
-
         self.rows = tk.Frame(self.list, bg=BG)
         window = self.list.create_window(0, 0, window=self.rows, anchor="nw")
         self.rows.bind("<Configure>", lambda e: self.list.config(scrollregion=self.list.bbox("all")))
         self.list.bind("<Configure>", lambda e: self.list.itemconfig(window, width=e.width))
         self.bind_all("<MouseWheel>", self.scroll_mods)
-
         self.build_downloads(self.pages["Downloads"])
         self.build_options(self.pages["Optionen"])
         self.draw_profiles()
@@ -341,7 +361,6 @@ class Launcher(tk.Tk):
         self.watch_for_updates()
         if self.cfg.get("auto_update_check") and self.cfg.get("update_url"):
             self.after(1200, lambda: self.check_remote_update(silent=True))
-
     # --- Live- & GitHub-Update-System ---
     def show_update_banner(self, code_bytes: bytes, source: str):
         self.pending_update_bytes = code_bytes
@@ -350,7 +369,6 @@ class Launcher(tk.Tk):
         self.update_btn.config(text=label)
         if not self.update_btn.winfo_ismapped():
             self.update_btn.pack(side="right", padx=16, pady=8)
-
     def watch_for_updates(self):
         """Prüft alle 2 Sekunden, ob eine neue pitlane_2021.py im Ordner liegt."""
         try:
@@ -369,7 +387,6 @@ class Launcher(tk.Tk):
         except OSError:
             pass
         self.after(2000, self.watch_for_updates)
-
     def check_remote_update(self, silent=False):
         """Prüft im Hintergrund auf GitHub, ob eine neue Version online ist."""
         url = (self.url_var.get() if hasattr(self, "url_var") else self.cfg.get("update_url", "")).strip()
@@ -383,10 +400,8 @@ class Launcher(tk.Tk):
                     "bereits vollautomatisch erkannt."
                 )
             return
-
         if hasattr(self, "update_status_lbl"):
             self.update_status_lbl.config(text="Suche auf GitHub nach Updates...", fg=MUTED)
-
         def worker():
             try:
                 remote_bytes = fetch_github_script(url)
@@ -394,9 +409,7 @@ class Launcher(tk.Tk):
                 self.after(0, lambda: self._on_remote_checked(remote_bytes, has_update, None, silent))
             except Exception as exc:
                 self.after(0, lambda e=exc: self._on_remote_checked(None, False, e, silent))
-
         threading.Thread(target=worker, daemon=True).start()
-
     def _on_remote_checked(self, remote_bytes, has_update, error, silent):
         if error is not None:
             if hasattr(self, "update_status_lbl"):
@@ -404,7 +417,6 @@ class Launcher(tk.Tk):
             if not silent:
                 messagebox.showerror("GitHub-Update fehlgeschlagen", str(error))
             return
-
         if has_update:
             self.show_update_banner(remote_bytes, "github")
             if hasattr(self, "update_status_lbl"):
@@ -420,7 +432,6 @@ class Launcher(tk.Tk):
                 self.update_status_lbl.config(text="Du nutzt bereits die aktuellste Version.", fg="#2ecc71")
             if not silent:
                 messagebox.showinfo("Aktuell", "Dein Launcher ist bereits auf dem neuesten Stand.")
-
     def apply_update(self):
         """Speichert die neue Version sicher, schließt den Browser und startet sofort neu."""
         if not self.pending_update_bytes:
@@ -433,13 +444,10 @@ class Launcher(tk.Tk):
         except Exception as e:
             messagebox.showerror("Update fehlgeschlagen", f"Neue Datei konnte nicht gespeichert werden:\n{e}")
             return
-
         if self.browser and self.browser.poll() is None:
             self.browser.terminate()
-
         self.destroy()
         os.execv(sys.executable, [sys.executable] + sys.argv)
-
     def button(self, parent, text, command, accent=False):
         widget = tk.Button(parent, text=text, command=command, bg=CARD, fg=TEXT, relief="flat",
                            bd=0, highlightthickness=0, activebackground=HOVER,
@@ -447,25 +455,226 @@ class Launcher(tk.Tk):
         if accent:
             self.accent_widgets.append(widget)
         return widget
-
     def header(self, page, title):
         head = tk.Frame(page, bg=BG)
         head.pack(fill="x", pady=(0, 8))
         tk.Label(head, text=title, bg=BG, fg=TEXT, font=(FONT, 15, "bold")).pack(side="left")
         return head
-
+    # --- Swofty-Status-Filterleiste & Konflikt-Check ---
+    def get_all_conflicts(self):
+        """Liefert {mod_name: [(other, count, winner), ...]} für alle aktiven Mods mit Konflikten."""
+        result = {}
+        for mod in self.cfg["enabled"]:
+            if not (MODS / mod).is_dir():
+                continue
+            c = self.find_conflicts(mod)
+            if c:
+                result[mod] = c
+        return result
+    def check_all_conflicts(self):
+        """Prüft alle aktiven Mods auf Überschneidungen und zeigt das Ergebnis an."""
+        conflicts = self.get_all_conflicts()
+        self.refresh()
+        if not conflicts:
+            messagebox.showinfo(
+                "Keine Konflikte",
+                "Alle aktiven Mods sind konfliktfrei – keine Dateien werden doppelt überschrieben."
+            )
+            return
+        lines = [f"{len(conflicts)} aktive(r) Mod(s) haben Datei-Überschneidungen:\n"]
+        for mod, items in conflicts.items():
+            details = ", ".join(f"{other} ({cnt}×)" for other, cnt, _ in items)
+            lines.append(f"• {mod}  ↔  {details}")
+        lines.append("\nTipp: Mods weiter unten in der Liste (# höher) überschreiben Mods weiter oben.")
+        lines.append("\nMöchtest du direkt auf „Problems“ filtern?")
+        if messagebox.askyesno("Konflikte gefunden", "\n".join(lines)):
+            self.status_filter = "PROBLEMS"
+            self.selected = next(iter(conflicts))
+            self.refresh()
+    def draw_filter_bar(self, problem_count):
+        """Zeichnet die abgerundete Swofty-Pill-Leiste: All | On | Off | Problems."""
+        for child in self.filter_bar.winfo_children():
+            child.destroy()
+        pill_bg = "#1c1f29"
+        pill_active = "#8f94d8"
+        pill_fg_active = "#11131a"
+        pill_fg = "#b8beca"
+        tabs = [
+            ("ALL", "All", None, None, None),
+            ("ON", "On", None, None, None),
+            ("OFF", "Off", None, None, None),
+            ("PROBLEMS", "Problems", problem_count, "#3b3526", "#f0b429"),
+        ]
+        measure_font = tkfont.Font(family=FONT, size=10, weight="bold")
+        badge_font = tkfont.Font(family=FONT, size=8, weight="bold")
+        items_layout = []
+        x = 6
+        h = 38
+        for key, label, count, b_bg, b_fg in tabs:
+            txt_w = measure_font.measure(label)
+            badge_w = 22 if (count is not None and count > 0) else 0
+            gap = 7 if badge_w else 0
+            pad_x = 18
+            w = pad_x + txt_w + gap + badge_w + pad_x
+            items_layout.append((key, label, count, b_bg, b_fg, x, w))
+            x += w + 4
+        total_w = x + 2
+        canvas = tk.Canvas(self.filter_bar, width=total_w, height=h, bg=BG,
+                highlightthickness=0, cursor="hand2")
+        canvas.pack(side="left")
+        round_rect(canvas, 0, 0, total_w, h, r=19, fill=pill_bg, outline="#262a36", width=1)
+        for key, label, count, b_bg, b_fg, ix, iw in items_layout:
+            active = (self.status_filter == key)
+            tag = f"tab_{key}"
+            if active:
+                round_rect(canvas, ix, 4, ix + iw, h - 4, r=15, fill=pill_active, outline="", tags=(tag,))
+            else:
+                canvas.create_rectangle(ix, 4, ix + iw, h - 4, fill="", outline="", tags=(tag,))
+            has_badge = (count is not None and count > 0)
+            txt_w = measure_font.measure(label)
+            if has_badge:
+                content_w = txt_w + 7 + 22
+                tx = ix + (iw - content_w) / 2
+                canvas.create_text(tx, h / 2, text=label, anchor="w",
+                        fill=pill_fg_active if active else pill_fg,
+                        font=(FONT, 10, "bold"), tags=(tag,))
+                bx = tx + txt_w + 7
+                by = h / 2
+                canvas.create_oval(bx, by - 10, bx + 20, by + 10,
+                        fill="#232738" if active else b_bg, outline="", tags=(tag,))
+                canvas.create_text(bx + 10, by, text=str(count),
+                        fill="#ffffff" if active else b_fg,
+                        font=badge_font, tags=(tag,))
+            else:
+                canvas.create_text(ix + iw / 2, h / 2, text=label,
+                        fill=pill_fg_active if active else pill_fg,
+                        font=(FONT, 10, "bold"), tags=(tag,))
+            canvas.tag_bind(tag, "<Button-1>", lambda e, k=key: self.set_status_filter(k))
+    def set_status_filter(self, key):
+        self.status_filter = key
+        self.refresh()
+    # --- Kategorien ---
+    def draw_category_bar(self):
+        for child in self.cat_bar.winfo_children():
+            child.destroy()
+        accent_color = self.cfg["color"] or ACCENT
+        red, green, blue = (v / 257 for v in self.winfo_rgb(accent_color))
+        accent_fg = "black" if 0.299 * red + 0.587 * green + 0.114 * blue > 140 else "white"
+        def add_pill(key, label, right_click=None):
+            active = (self.active_category == key)
+            btn = tk.Button(
+                self.cat_bar,
+                text=label,
+                command=lambda k=key: self.select_category(k),
+                bg=accent_color if active else CARD,
+                fg=accent_fg if active else TEXT,
+                activebackground=accent_color if active else HOVER,
+                activeforeground=accent_fg if active else TEXT,
+                relief="flat",
+                bd=0,
+                font=(FONT, 9, "bold" if active else "normal"),
+                padx=10,
+                pady=4,
+                cursor="hand2",
+                )
+            btn.pack(side="left", padx=(0, 4), pady=2)
+            if right_click:
+                btn.bind("<Button-3>", right_click)
+        add_pill("ALL", "Alle Kategorien")
+        for cat in self.cfg["categories"]:
+            add_pill(cat, cat, lambda e, c=cat: self.category_menu(e, c))
+        if self.cfg["categories"]:
+            add_pill("NONE", "Ohne Kategorie")
+        new_btn = tk.Button(
+            self.cat_bar,
+            text="+ Kategorie",
+            command=self.add_category,
+            bg=BAR,
+            fg=MUTED,
+            activebackground=HOVER,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            font=(FONT, 9),
+            padx=8,
+            pady=4,
+            cursor="hand2",
+        )
+        new_btn.pack(side="left", padx=(2, 0), pady=2)
+    def select_category(self, key):
+        self.active_category = key
+        self.refresh()
+    def add_category(self):
+        name = (simpledialog.askstring("Neue Kategorie", "Name der Kategorie (z. B. Liveries, Performance, UI):",
+            parent=self) or "").strip()
+        if not name or name in ("ALL", "NONE"):
+            return
+        if name not in self.cfg["categories"]:
+            self.cfg["categories"].append(name)
+            save(CONFIG, self.cfg)
+        self.active_category = name
+        self.refresh()
+    def category_menu(self, event, cat):
+        menu = tk.Menu(self, tearoff=0, bg=CARD, fg=TEXT, activebackground=HOVER, activeforeground=TEXT)
+        menu.add_command(label=f"Kategorie „{cat}“ umbenennen", command=lambda: self.rename_category(cat))
+        menu.add_command(label=f"Kategorie „{cat}“ löschen", command=lambda: self.delete_category(cat))
+        menu.tk_popup(event.x_root, event.y_root)
+    def rename_category(self, old_cat):
+        new_cat = (simpledialog.askstring("Kategorie umbenennen", "Neuer Name:",
+            initialvalue=old_cat, parent=self) or "").strip()
+        if not new_cat or new_cat == old_cat or new_cat in ("ALL", "NONE"):
+            return
+        if new_cat in self.cfg["categories"]:
+            messagebox.showwarning("Kategorie", "Eine Kategorie mit diesem Namen existiert bereits.")
+            return
+        idx = self.cfg["categories"].index(old_cat)
+        self.cfg["categories"][idx] = new_cat
+        for mod, c in list(self.cfg["mod_categories"].items()):
+            if c == old_cat:
+                self.cfg["mod_categories"][mod] = new_cat
+        if self.active_category == old_cat:
+            self.active_category = new_cat
+        save(CONFIG, self.cfg)
+        self.refresh()
+    def delete_category(self, cat):
+        if not messagebox.askyesno("Kategorie löschen",
+            f"Kategorie „{cat}“ löschen?\nDie Mods darin bleiben installiert."):
+            return
+        if cat in self.cfg["categories"]:
+            self.cfg["categories"].remove(cat)
+        for mod, c in list(self.cfg["mod_categories"].items()):
+            if c == cat:
+                del self.cfg["mod_categories"][mod]
+        if self.active_category == cat:
+            self.active_category = "ALL"
+        save(CONFIG, self.cfg)
+        self.refresh()
+    def set_mod_category(self, mod, cat):
+        if not cat or cat == "Keine Kategorie":
+            self.cfg["mod_categories"].pop(mod, None)
+        else:
+            if cat not in self.cfg["categories"]:
+                self.cfg["categories"].append(cat)
+            self.cfg["mod_categories"][mod] = cat
+        save(CONFIG, self.cfg)
+        self.refresh()
+    def toggle_category_collapse(self, cat):
+        if cat in self.collapsed_categories:
+            self.collapsed_categories.remove(cat)
+        else:
+            self.collapsed_categories.add(cat)
+        self.refresh()
     # --- Profile ---
     def draw_profiles(self):
         for child in self.rail.winfo_children():
             child.destroy()
         for number, name in enumerate(self.cfg["profiles"]):
-            self.circle(name[0].upper(), COLORS[number % len(COLORS)], name == self.cfg["profile"],
+            self.circle(name[:2].upper(), COLORS[number % len(COLORS)], name == self.cfg["profile"],
                         lambda n=name: self.switch_profile(n),
                         lambda e, n=name: self.profile_menu(e, n))
         self.circle("+", HOVER, False, self.add_profile)
         active_count = len([m for m in self.cfg["enabled"] if (MODS / m).is_dir()])
         self.profile_label.config(text=f"Profil: {self.cfg['profile']}  ({active_count} aktiv)")
-
     def circle(self, text, color, active, click, right_click=None):
         canvas = tk.Canvas(self.rail, width=40, height=40, bg=CARD, highlightthickness=0, cursor="hand2")
         canvas.pack(pady=4)
@@ -474,13 +683,11 @@ class Launcher(tk.Tk):
         canvas.bind("<Button-1>", lambda e: click())
         if right_click:
             canvas.bind("<Button-3>", right_click)
-
     def profile_menu(self, event, name):
         menu = tk.Menu(self, tearoff=0, bg=CARD, fg=TEXT, activebackground=HOVER, activeforeground=TEXT)
         menu.add_command(label=f"Profil „{name}“ umbenennen", command=lambda: self.rename_profile(name))
         menu.add_command(label=f"Profil „{name}“ löschen", command=lambda: self.delete_profile(name))
         menu.tk_popup(event.x_root, event.y_root)
-
     def rename_profile(self, old_name):
         new_name = (simpledialog.askstring("Profil umbenennen", "Neuer Name:",
                                            initialvalue=old_name, parent=self) or "").strip()
@@ -499,7 +706,6 @@ class Launcher(tk.Tk):
             values[new_name] = values.pop(old_name)
         save(CONFIG, self.cfg)
         self.draw_profiles()
-
     def switch_profile(self, name):
         profiles = self.cfg["profiles"]
         profiles[self.cfg["profile"]] = list(self.cfg["enabled"])
@@ -507,14 +713,12 @@ class Launcher(tk.Tk):
         save(CONFIG, self.cfg)
         self.draw_profiles()
         self.refresh()
-
     def add_profile(self):
         name = (simpledialog.askstring("Neues Profil", "Name des Profils:", parent=self) or "").strip()
         if not name:
             return
         self.cfg["profiles"].setdefault(name, [])
         self.switch_profile(name)
-
     def delete_profile(self, name):
         if len(self.cfg["profiles"]) == 1:
             messagebox.showinfo("Profil", "Das letzte Profil kann nicht gelöscht werden.")
@@ -527,12 +731,10 @@ class Launcher(tk.Tk):
         self.cfg.get("values", {}).pop(name, None)
         save(CONFIG, self.cfg)
         self.draw_profiles()
-
     # --- Navigation & Ansicht ---
     def scroll_mods(self, event):
         if self.list.winfo_ismapped() and self.rows.winfo_height() > self.list.winfo_height():
             self.list.yview_scroll(-1 if event.delta > 0 else 1, "units")
-
     def show(self, name):
         game = self.cfg["game"]
         if name == "Mods" and game and any(Path(game).glob("F1_2021*.exe")):
@@ -542,42 +744,87 @@ class Launcher(tk.Tk):
         self.pages[name].pack(fill="both", expand=True)
         for key, item in self.nav_buttons.items():
             item.config(bg=HOVER if key == name else BAR)
-
     def refresh(self):
         for child in self.rows.winfo_children():
             child.destroy()
-
         installed = {p.name for p in MODS.iterdir() if p.is_dir()}
         self.cfg["enabled"] = [m for m in self.cfg["enabled"] if m in installed]
         enabled_list = self.cfg["enabled"]
         inactive_list = sorted(installed - set(enabled_list), key=str.lower)
-
+        # Konflikte ermitteln
+        conflicts_map = self.get_all_conflicts()
+        problem_mods = set(conflicts_map.keys())
+        self.conflict_btn.config(
+            text=f"⚠  Check Conflicts ({len(problem_mods)})" if problem_mods else "⚠  Check Conflicts",
+            fg="#f0b429" if problem_mods else TEXT,
+        )
+        # Ungültige Kategorie-Einträge bereinigen
+        valid_cats = set(self.cfg["categories"])
+        mod_cats = {m: c for m, c in self.cfg.get("mod_categories", {}).items()
+            if m in installed and c in valid_cats}
+        self.cfg["mod_categories"] = mod_cats
+        if self.active_category not in ("ALL", "NONE") and self.active_category not in valid_cats:
+            self.active_category = "ALL"
+        self.draw_filter_bar(len(problem_mods))
+        self.draw_category_bar()
         query = self.search_var.get().strip().lower()
         ordered_mods = [(m, True) for m in enabled_list] + [(m, False) for m in inactive_list]
-        filtered = [(m, on) for m, on in ordered_mods if not query or query in m.lower()]
-
+        def matches(mod_name, is_on):
+            if query and query not in mod_name.lower():
+                return False
+            if self.status_filter == "ON" and not is_on:
+                return False
+            if self.status_filter == "OFF" and is_on:
+                return False
+            if self.status_filter == "PROBLEMS" and mod_name not in problem_mods:
+                return False
+            cat = mod_cats.get(mod_name)
+            if self.active_category == "ALL":
+                return True
+            if self.active_category == "NONE":
+                return cat is None
+            return cat == self.active_category
+        filtered = [(m, on) for m, on in ordered_mods if matches(m, on)]
         if not installed:
             tk.Label(self.rows, text="Noch keine Mods installiert.\nNutze den Mod Browser oder „+ Mod aus Datei“.",
                      bg=BG, fg=MUTED, justify="center").pack(pady=40)
         elif not filtered:
-            tk.Label(self.rows, text="Keine passenden Mods gefunden.", bg=BG, fg=MUTED).pack(pady=30)
-
-        for name, on in filtered:
-            rank = enabled_list.index(name) + 1 if on else None
-            self.mod_row(name, on, rank, len(enabled_list))
-
+            tk.Label(self.rows, text="Keine passenden Mods in dieser Ansicht.", bg=BG, fg=MUTED).pack(pady=30)
+        elif self.active_category == "ALL" and self.cfg["categories"] and not query and self.status_filter == "ALL":
+            sections = [(cat, [item for item in filtered if mod_cats.get(item[0]) == cat])
+                    for cat in self.cfg["categories"]]
+            uncategorized = [item for item in filtered if item[0] not in mod_cats]
+            if uncategorized:
+                sections.append(("Ohne Kategorie", uncategorized))
+            for sec_name, items in sections:
+                if not items:
+                    continue
+                collapsed = sec_name in self.collapsed_categories
+                sec_head = tk.Frame(self.rows, bg=BAR, padx=10, pady=5, cursor="hand2")
+                sec_head.pack(fill="x", pady=(6, 4))
+                arrow = "▸" if collapsed else "▾"
+                lbl = tk.Label(sec_head, text=f"{arrow}  {sec_name} ({len(items)})",
+                        bg=BAR, fg=MUTED, font=(FONT, 9, "bold"), anchor="w")
+                lbl.pack(side="left", fill="x", expand=True)
+                for w in (sec_head, lbl):
+                    w.bind("<Button-1>", lambda e, s=sec_name: self.toggle_category_collapse(s))
+                if not collapsed:
+                    for name, on in items:
+                        rank = enabled_list.index(name) + 1 if on else None
+                        self.mod_row(name, on, rank, len(enabled_list), name in problem_mods)
+        else:
+            for name, on in filtered:
+                rank = enabled_list.index(name) + 1 if on else None
+                self.mod_row(name, on, rank, len(enabled_list), name in problem_mods)
         self.draw_profiles()
         self.draw_panel()
         self.status.config(text=f"F1 2021 · {self.cfg['game'] or 'kein Spielordner gewählt'}")
-
-    def mod_row(self, name, on, rank, total_enabled):
+    def mod_row(self, name, on, rank, total_enabled, has_problem=False):
         is_selected = (self.selected == name)
         row_bg = HOVER if is_selected else CARD
         row = tk.Frame(self.rows, bg=row_bg, padx=12, pady=9)
         row.pack(fill="x", pady=(0, 4))
-
         self.make_switch(row, on, lambda: self.toggle(name), bg=row_bg).pack(side="right", padx=(8, 0))
-
         if on:
             order_box = tk.Frame(row, bg=row_bg)
             order_box.pack(side="right", padx=4)
@@ -591,18 +838,25 @@ class Launcher(tk.Tk):
                                font=(FONT, 8), cursor="hand2", padx=4, pady=0,
                                state="normal" if rank < total_enabled else "disabled")
             dn_btn.pack(side="left")
-
             badge = tk.Label(row, text=f"#{rank}", bg=BG, fg=self.cfg["color"] or ACCENT,
                              font=(FONT, 9, "bold"), padx=6, pady=1)
             badge.pack(side="left", padx=(0, 8))
-
         title = tk.Label(row, text=name, bg=row_bg, fg="white" if on else "#7b8290", anchor="w",
                          font=(FONT, 11, "bold"))
         title.pack(side="left", fill="x", expand=True)
-
-        for widget in (row, title):
+        extra_widgets = []
+        if has_problem:
+            warn_tag = tk.Label(row, text="⚠ Konflikt", bg="#3b3526", fg="#f0b429",
+                    font=(FONT, 8, "bold"), padx=6, pady=1)
+            warn_tag.pack(side="right", padx=(0, 6))
+            extra_widgets.append(warn_tag)
+        cat = self.cfg.get("mod_categories", {}).get(name)
+        if cat and self.active_category == "ALL" and (self.search_var.get().strip() or self.status_filter != "ALL"):
+            cat_tag = tk.Label(row, text=cat, bg=BAR, fg=MUTED, font=(FONT, 8), padx=6, pady=1)
+            cat_tag.pack(side="right", padx=(0, 6))
+            extra_widgets.append(cat_tag)
+        for widget in [row, title, *extra_widgets]:
             widget.bind("<Button-1>", lambda e: self.select(name))
-
     def move_mod(self, name, delta):
         enabled = self.cfg["enabled"]
         if name not in enabled:
@@ -614,22 +868,32 @@ class Launcher(tk.Tk):
             self.cfg["profiles"][self.cfg["profile"]] = list(enabled)
             save(CONFIG, self.cfg)
             self.refresh()
-
     def enable_all(self):
         installed = sorted(p.name for p in MODS.iterdir() if p.is_dir())
+        mod_cats = self.cfg.get("mod_categories", {})
         for m in installed:
+            if self.active_category == "NONE" and m in mod_cats:
+                continue
+            if self.active_category not in ("ALL", "NONE") and mod_cats.get(m) != self.active_category:
+                continue
             if m not in self.cfg["enabled"]:
                 self.cfg["enabled"].append(m)
         self.cfg["profiles"][self.cfg["profile"]] = list(self.cfg["enabled"])
         save(CONFIG, self.cfg)
         self.refresh()
-
     def disable_all(self):
-        self.cfg["enabled"] = []
-        self.cfg["profiles"][self.cfg["profile"]] = []
+        if self.active_category == "ALL":
+            self.cfg["enabled"] = []
+        else:
+            mod_cats = self.cfg.get("mod_categories", {})
+            self.cfg["enabled"] = [
+                m for m in self.cfg["enabled"]
+                if not ((self.active_category == "NONE" and m not in mod_cats)
+                or mod_cats.get(m) == self.active_category)
+            ]
+        self.cfg["profiles"][self.cfg["profile"]] = list(self.cfg["enabled"])
         save(CONFIG, self.cfg)
         self.refresh()
-
     def make_switch(self, parent, on, command, bg=CARD):
         switch = tk.Canvas(parent, width=40, height=22, bg=bg, highlightthickness=0, cursor="hand2")
         color = (self.cfg["color"] or ACCENT) if on else "#3a3f49"
@@ -638,7 +902,6 @@ class Launcher(tk.Tk):
         switch.create_oval(x - 8, 3, x + 8, 19, width=0, fill="white" if on else MUTED)
         switch.bind("<Button-1>", lambda e: command())
         return switch
-
     def reload_mods(self):
         game = self.game_dir()
         if game:
@@ -646,7 +909,6 @@ class Launcher(tk.Tk):
             if errors:
                 messagebox.showwarning("Nicht installiert", "\n".join(errors))
         self.refresh()
-
     def uninstall(self, mod):
         if not messagebox.askyesno("Deinstallieren", f"„{mod}“ wirklich löschen?\n"
                                    "Auch das heruntergeladene Archiv im Ordner mods wird gelöscht."):
@@ -667,12 +929,12 @@ class Launcher(tk.Tk):
                 enabled.remove(mod)
         for profile in self.cfg.get("values", {}).values():
             profile.pop(mod, None)
+        self.cfg.get("mod_categories", {}).pop(mod, None)
         self.cfg["imported"] = [k for k in self.cfg.get("imported", [])
                                 if Path(k.split("|")[0]).stem != mod]
         save(CONFIG, self.cfg)
         self.selected = None
         self.refresh()
-
     # --- Mod-Konfiguration & Konflikt-Check ---
     def settings_of(self, mod):
         try:
@@ -681,16 +943,13 @@ class Launcher(tk.Tk):
                     and "id" in e and "default" in e]
         except (OSError, ValueError, AttributeError, TypeError):
             return []
-
     def values_of(self, mod):
         saved = self.cfg.get("values", {}).get(self.cfg["profile"], {}).get(mod, {})
         return {e["id"]: saved.get(e["id"], e["default"]) for e in self.settings_of(mod)}
-
     def set_value(self, mod, key, value):
         profile = self.cfg.setdefault("values", {}).setdefault(self.cfg["profile"], {})
         profile.setdefault(mod, {})[key] = value
         save(CONFIG, self.cfg)
-
     def mod_target_files(self, mod):
         """Gibt alle relativen Zieldateien zurück, die dieser Mod aktuell schreiben würde."""
         values = self.values_of(mod)
@@ -711,7 +970,6 @@ class Launcher(tk.Tk):
                 rel = rel[:-4]
             targets.add(rel)
         return targets
-
     def find_conflicts(self, mod):
         """Prüft Überschneidungen mit anderen aktiven Mods."""
         my_files = self.mod_target_files(mod)
@@ -730,27 +988,41 @@ class Launcher(tk.Tk):
                     winner = "würde überschrieben werden"
                 conflicts.append((other, len(overlap), winner))
         return conflicts
-
     def select(self, mod):
         self.selected = mod
         self.refresh()
-
     def draw_panel(self):
         for child in self.panel.winfo_children():
             child.destroy()
         mod = self.selected
         text = {"bg": CARD, "fg": TEXT, "anchor": "w", "justify": "left", "wraplength": 280}
         if not mod or not (MODS / mod).is_dir():
-            tk.Label(self.panel, text="Klicke auf einen Mod, um Details, Konflikte und Optionen zu sehen.",
+            tk.Label(self.panel, text="Klicke auf einen Mod, um Details, Kategorie, Konflikte und Optionen zu sehen.",
                      **{**text, "fg": MUTED}).pack(fill="x")
             return
-
         tk.Label(self.panel, text=mod, font=(FONT, 13, "bold"), **text).pack(fill="x", pady=(0, 6))
-
         files = self.mod_target_files(mod)
         tk.Label(self.panel, text=f"{len(files)} Zieldatei(en)", font=(FONT, 9),
                  **{**text, "fg": MUTED}).pack(fill="x", pady=(0, 8))
-
+        # Kategorie-Auswahl für den ausgewählten Mod
+        cat_box = tk.Frame(self.panel, bg=CARD)
+        cat_box.pack(fill="x", pady=(0, 10))
+        tk.Label(cat_box, text="Kategorie", bg=CARD, fg=MUTED, font=(FONT, 9)).pack(anchor="w")
+        cat_row = tk.Frame(cat_box, bg=CARD)
+        cat_row.pack(fill="x", pady=(2, 0))
+        current_cat = self.cfg.get("mod_categories", {}).get(mod) or "Keine Kategorie"
+        cat_var = tk.StringVar(value=current_cat)
+        cat_choices = ["Keine Kategorie"] + list(self.cfg["categories"])
+        cat_combo = ttk.Combobox(cat_row, textvariable=cat_var, state="readonly", values=cat_choices)
+        cat_combo.pack(side="left", fill="x", expand=True)
+        cat_combo.bind("<<ComboboxSelected>>", lambda e, m=mod, v=cat_var: self.set_mod_category(m, v.get()))
+        def quick_add_cat(m=mod):
+            name = (simpledialog.askstring("Neue Kategorie", "Name der Kategorie:", parent=self) or "").strip()
+            if name and name not in ("ALL", "NONE"):
+                self.set_mod_category(m, name)
+        add_c = self.button(cat_row, "+", quick_add_cat)
+        add_c.config(bg=HOVER, padx=8, pady=2)
+        add_c.pack(side="right", padx=(6, 0))
         conflicts = self.find_conflicts(mod)
         if conflicts:
             warn_box = tk.Frame(self.panel, bg="#2c221e", padx=8, pady=6)
@@ -760,7 +1032,6 @@ class Launcher(tk.Tk):
             for other, count, info in conflicts:
                 tk.Label(warn_box, text=f"• {other} ({count}× – {info})", bg="#2c221e", fg=TEXT,
                          font=(FONT, 8), anchor="w", wraplength=260, justify="left").pack(fill="x")
-
         btn_bar = tk.Frame(self.panel, bg=CARD)
         btn_bar.pack(side="bottom", fill="x", pady=(8, 0))
         tk.Button(btn_bar, text="🗑  Deinstallieren", command=lambda: self.uninstall(mod),
@@ -768,7 +1039,6 @@ class Launcher(tk.Tk):
                   relief="flat", bd=0, font=(FONT, 10, "bold"), pady=6, cursor="hand2"
                   ).pack(side="left", fill="x", expand=True)
         self.button(btn_bar, "📂", lambda: open_folder(MODS / mod)).pack(side="right", padx=(6, 0))
-
         values = self.values_of(mod)
         if not values:
             tk.Label(self.panel, text="Dieser Mod hat keine eigenen Einstellungen.",
@@ -795,10 +1065,8 @@ class Launcher(tk.Tk):
                 scale.set(value)
                 scale.pack(fill="x")
                 scale.config(command=lambda new, k=key, sc=scale: self.set_value(mod, k, sc.get()))
-
         tk.Label(self.panel, text="Änderungen gelten beim nächsten Start.", font=(FONT, 9),
                  **{**text, "fg": MUTED}).pack(side="bottom", fill="x")
-
     # --- Browser & Downloads ---
     def open_browser(self, url=MOD_URL):
         if importlib.util.find_spec("webview") is None:
@@ -811,15 +1079,13 @@ class Launcher(tk.Tk):
             self.browser = subprocess.Popen(cmd)
         elif url == LOGIN_URL:
             messagebox.showinfo("Mod Browser offen", "Schließe zuerst das Mod-Browser-Fenster.")
-
     def close(self):
-        if any(d["state"] == "Lädt" for _, d in self.read_downloads()) and not \
-                messagebox.askyesno("Download läuft", "Beim Schließen wird er abgebrochen. Trotzdem?"):
+        if any(d["state"] == "Lädt" for _, d in self.read_downloads()) and not messagebox.askyesno(
+                "Download läuft", "Beim Schließen wird er abgebrochen. Trotzdem?"):
             return
         if self.browser and self.browser.poll() is None:
             self.browser.terminate()
         self.destroy()
-
     def build_downloads(self, frame):
         head = self.header(frame, "Downloads")
         self.button(head, "Fertige aus Liste entfernen", self.clear_downloads).pack(side="right")
@@ -832,7 +1098,6 @@ class Launcher(tk.Tk):
             self.dl_tree.column(col, width=width)
         self.dl_tree.pack(fill="both", expand=True)
         self.poll_downloads()
-
     def read_downloads(self):
         alive = self.browser is not None and self.browser.poll() is None
         for file in sorted(DOWNLOADS.glob("*.json")):
@@ -847,7 +1112,6 @@ class Launcher(tk.Tk):
                 elif age > 3:
                     info["speed"] = 0
             yield file, info
-
     def poll_downloads(self):
         rows = {file.stem: info for file, info in self.read_downloads()}
         for iid in self.dl_tree.get_children():
@@ -862,24 +1126,20 @@ class Launcher(tk.Tk):
             else:
                 self.dl_tree.insert("", "end", iid=iid, values=values)
         self.after(500, self.poll_downloads)
-
     def clear_downloads(self):
         for file, info in list(self.read_downloads()):
             if info["state"] != "Lädt":
                 file.unlink(missing_ok=True)
-
     # --- Optionen & GitHub-Updater ---
     def build_options(self, frame):
         self.header(frame, "Optionen")
         card = tk.Frame(frame, bg=CARD, padx=20, pady=16)
         card.pack(fill="x", pady=(0, 12))
         label = {"bg": CARD, "fg": TEXT, "font": (FONT, 10)}
-
         tk.Label(card, text="Fenstergröße", **label).grid(row=0, column=0, sticky="w", pady=6)
         self.size_var = tk.StringVar(value=self.cfg["size"])
         ttk.Combobox(card, textvariable=self.size_var, state="readonly", values=SIZES
                      ).grid(row=0, column=1, sticky="w", padx=12)
-
         self.color_var = tk.StringVar(value=self.cfg["color"])
         tk.Label(card, text="Akzentfarbe", **label).grid(row=1, column=0, sticky="w", pady=6)
         pick = self.button(card, "Farbe wählen", self.pick_color)
@@ -892,42 +1152,34 @@ class Launcher(tk.Tk):
         self.preview.grid(row=1, column=3, padx=8)
         self.color_var.trace_add("write", lambda *_: self.preview.config(bg=self.color_var.get() or ACCENT))
         self.preview.config(bg=self.color_var.get() or ACCENT)
-
         self.top_var = tk.BooleanVar(value=self.cfg["topmost"])
         tk.Checkbutton(card, text="Fenster immer im Vordergrund", variable=self.top_var,
                        selectcolor=BG, activebackground=CARD, activeforeground=TEXT, **label
                        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=6)
-
         # GitHub-Updater Bereich
         up_card = tk.Frame(frame, bg=CARD, padx=20, pady=16)
         up_card.pack(fill="x")
         up_card.columnconfigure(1, weight=1)
-
         tk.Label(up_card, text="Online-Updater (GitHub)", bg=CARD, fg=TEXT,
                  font=(FONT, 12, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
-
         tk.Label(up_card, text="GitHub-Datei-URL", **label).grid(row=1, column=0, sticky="w", pady=6)
         self.url_var = tk.StringVar(value=self.cfg.get("update_url", ""))
         url_entry = tk.Entry(up_card, textvariable=self.url_var, bg=BG, fg=TEXT,
                              insertbackground=TEXT, relief="flat", bd=6, font=(FONT, 9))
         url_entry.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(12, 0), pady=6)
-
         self.auto_up_var = tk.BooleanVar(value=self.cfg.get("auto_update_check", True))
         tk.Checkbutton(up_card, text="Beim Start automatisch auf GitHub nach Updates suchen",
                        variable=self.auto_up_var, selectcolor=BG, activebackground=CARD,
                        activeforeground=TEXT, **label
                        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 8))
-
         btn_row = tk.Frame(up_card, bg=CARD)
         btn_row.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.button(btn_row, "Übernehmen & Speichern", self.save_options, accent=True).pack(side="left")
         check_btn = self.button(btn_row, "Jetzt auf GitHub prüfen", lambda: self.check_remote_update(silent=False))
         check_btn.config(bg=HOVER)
         check_btn.pack(side="left", padx=(10, 12))
-
         self.update_status_lbl = tk.Label(btn_row, text="", bg=CARD, fg=MUTED, font=(FONT, 9))
         self.update_status_lbl.pack(side="left")
-
     def save_options(self):
         clean_url = normalize_github_url(self.url_var.get())
         self.url_var.set(clean_url)
@@ -940,12 +1192,10 @@ class Launcher(tk.Tk):
         )
         save(CONFIG, self.cfg)
         self.apply_options()
-
     def pick_color(self):
-        color = colorchooser.askcolor(self.color_var.get() or ACCENT, title="Akzentfarbe")[1]
-        if color:
-            self.color_var.set(color)
-
+        color = colorchooser.askcolor(self.color_var.get() or ACCENT, title="Akzentfarbe")
+        if color[1]:
+            self.color_var.set(color[1])
     def apply_options(self):
         self.geometry(self.cfg["size"])
         self.attributes("-topmost", self.cfg["topmost"])
@@ -963,7 +1213,6 @@ class Launcher(tk.Tk):
         self.style.map("Treeview.Heading", background=[("active", HOVER)])
         self.style.map("TCombobox", fieldbackground=[("readonly", "white")],
                        foreground=[("readonly", "black")])
-
     # --- Spielordner, Installation & Start ---
     def game_dir(self):
         game = Path(self.cfg["game"])
@@ -971,12 +1220,10 @@ class Launcher(tk.Tk):
             messagebox.showerror("Spielordner", "Wähle zuerst den Ordner, in dem die F1_2021-exe liegt.")
             return None
         return game
-
     def open_game_folder(self):
         game = self.game_dir()
         if game:
             open_folder(game)
-
     def choose_game(self):
         folder = filedialog.askdirectory(title="F1-2021-Spielordner")
         if not folder or not self.restore():
@@ -984,7 +1231,6 @@ class Launcher(tk.Tk):
         self.cfg["game"] = folder
         save(CONFIG, self.cfg)
         self.refresh()
-
     def unpack(self, archive, game):
         """Entpackt ein Archiv nach MODS und findet darin die Spielordner-Struktur."""
         dest = MODS / archive.stem
@@ -1008,7 +1254,6 @@ class Launcher(tk.Tk):
             if root is None:
                 raise ValueError("Aufbau passt nicht zum Spielordner. Lies die Anleitung des Mods.")
             shutil.copytree(root, dest)
-
     def import_downloads(self, game):
         if not TARGET.is_dir():
             return []
@@ -1030,7 +1275,6 @@ class Launcher(tk.Tk):
         save(CONFIG, self.cfg)
         self.refresh()
         return errors
-
     def install(self):
         game = self.game_dir()
         file = game and filedialog.askopenfilename(
@@ -1045,7 +1289,6 @@ class Launcher(tk.Tk):
         except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as e:
             messagebox.showerror("Installation fehlgeschlagen", str(e))
         self.refresh()
-
     def toggle(self, name):
         enabled = self.cfg["enabled"]
         if name in enabled:
@@ -1055,7 +1298,6 @@ class Launcher(tk.Tk):
         self.cfg["profiles"][self.cfg["profile"]] = list(enabled)
         save(CONFIG, self.cfg)
         self.refresh()
-
     def restore(self):
         """Alle Änderungen zurücknehmen. True, wenn das Spiel wieder original ist."""
         changed = load(MANIFEST, {})
@@ -1075,7 +1317,6 @@ class Launcher(tk.Tk):
             messagebox.showerror("Wiederherstellen fehlgeschlagen", f"Läuft das Spiel noch?\n{e}")
             return False
         return True
-
     def apply(self, game):
         """Wendet aktive Mods in der eingestellten Ladereihenfolge (#1 -> #N) an."""
         changed = {}
@@ -1115,7 +1356,6 @@ class Launcher(tk.Tk):
                         safe_copy(rendered, game / rel)
                 else:
                     safe_copy(src, game / rel)
-
     def play_vanilla(self):
         game = self.game_dir()
         if not game:
@@ -1123,7 +1363,6 @@ class Launcher(tk.Tk):
         if not self.restore():
             return
         webbrowser.open(f"steam://rungameid/{STEAM_ID}")
-
     def play(self):
         game = self.game_dir()
         if not game:
@@ -1141,14 +1380,10 @@ class Launcher(tk.Tk):
             self.restore()
             return
         webbrowser.open(f"steam://rungameid/{STEAM_ID}")
-
-
 def run():
     if "--browser" in sys.argv:
         browser_window(sys.argv[-1] if sys.argv[-1].startswith("https://") else MOD_URL)
     else:
         Launcher().mainloop()
-
-
 if __name__ == "__main__":
     run()
