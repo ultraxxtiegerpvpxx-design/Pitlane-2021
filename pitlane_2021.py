@@ -231,6 +231,10 @@ LANG_DIR = APP_DIR / "languages"  # deutsch.txt, english.txt, news_*.txt
 REPO_URL = "https://github.com/ultraxxtiegerpvpxx-design/Pitlane-2021"
 TEXTS = {}
 ENGLISH = {
+    'Noch keine Mods in dieser Kategorie.': 'No mods in this category yet.',
+    'Diese Kategorie ist fest und kann nicht gelöscht werden.': 'This category is fixed and cannot be deleted.',
+    '🗑  Kategorie löschen': '🗑  Delete category',
+    'Umbenennen': 'Rename',
     '⚠  Installiere zuerst die Base Files (Modular Mods). Lade sie im Mod Browser herunter.': '⚠  Install the Base Files (Modular Mods) first. Download them in the Mod Browser.',
     'Launcher aktualisiert': 'Launcher updated',
     'Version {} ist installiert.': 'Version {} is installed.',
@@ -369,6 +373,10 @@ ENGLISH = {
 NEWS = {"deutsch": "Willkommen bei F1 Pitlane!\n\nNeu: Home-Seite, Sprachen und Kategorien mit Ziehen und Ablegen.",
         "english": "Welcome to F1 Pitlane!\n\nNew: home page, languages and drag and drop categories."}
 CHANGELOG = [  # (Version, Datum, Deutsch, English) - bei jeder Änderung oben ergänzen
+    ("1.8", "13.12.2026", "Weniger weißes Aufblitzen beim Verschieben, dunkle Auswahlfelder.",
+     "Less white flashing when moving things, dark dropdowns."),
+    ("1.7", "13.12.2026", "Kategorien anklicken: Seitenleiste mit Umbenennen und Löschen.",
+     "Click a category: side panel with rename and delete."),
     ("1.6", "13.12.2026", "Feste Kategorie „Base Files“ ganz oben, Hinweis auf der Home-Seite, keine Konfliktwarnung mehr gegen Base Files.",
      "Fixed “Base Files” category at the top, hint on the home page, no more conflict warnings against base files."),
     ("1.5", "13.12.2026", "Neuer Name F1 Pitlane und neue Haupt-Tabs mit Liniensymbolen.",
@@ -964,6 +972,24 @@ class Launcher(tk.Tk):
         for key, item in self.nav_buttons.items():
             item.config(bg=HOVER if key == name else BAR)
     def refresh(self):
+        """Neu aufbauen; unter Windows wird so lange nicht gezeichnet (kein weißes Aufblitzen)."""
+        page = self.pages["Mods"]
+        if os.name != "nt" or not page.winfo_ismapped() or getattr(self, "frozen_paint", False):
+            self.rebuild()
+            return
+        import ctypes
+        user32, hwnd = ctypes.windll.user32, page.winfo_id()
+        self.frozen_paint = True
+        user32.SendMessageW(hwnd, 0x000B, 0, 0)  # WM_SETREDRAW aus
+        try:
+            self.rebuild()
+            self.update_idletasks()
+        finally:
+            user32.SendMessageW(hwnd, 0x000B, 1, 0)
+            user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0080 | 0x0100)
+            self.frozen_paint = False
+
+    def rebuild(self):
         if hasattr(self, "game_label"):
             self.game_label.config(text=self.cfg["game"] or T("kein Spielordner gewählt"))
         for child in self.rows.winfo_children():
@@ -1096,10 +1122,18 @@ class Launcher(tk.Tk):
             label.pack(side="left", padx=(0, 8))
             parts.append(label)
         for widget in parts:
-            widget.bind("<Button-1>", lambda e: self.toggle_category_collapse(title))
+            widget.bind("<Button-1>", lambda e: self.select_header(title, cat))
             if cat:
                 widget.bind("<Button-3>", lambda e: self.category_menu(e, cat))
+        parts[1].bind("<Button-1>", lambda e: self.toggle_category_collapse(title))  # Pfeil klappt ein
         self.drop_targets.append((head, "head", title, cat))
+
+    def select_header(self, title, cat):
+        if not cat:  # "Ohne Kategorie" hat keine Seitenleiste
+            self.toggle_category_collapse(title)
+            return
+        self.selected_cat = cat
+        self.draw_panel()
     def drag_handle(self, parent, bg, kind, name):
         handle = tk.Label(parent, text="⠿", bg=bg, fg=MUTED, cursor="fleur", font=(FONT, 12))
         handle.bind("<ButtonPress-1>", lambda e: self.drag_start(kind, name))
@@ -1300,13 +1334,34 @@ class Launcher(tk.Tk):
                 conflicts.append((other, len(overlap), winner))
         return conflicts
     def select(self, mod):
-        self.selected = mod
+        self.selected, self.selected_cat = mod, None
         self.refresh()
+    def draw_category_panel(self, cat, text):
+        mods = [m for m, c in self.cfg.get("mod_categories", {}).items() if c == cat]
+        tk.Label(self.panel, text=cat, font=(FONT, 13, "bold"), **text).pack(fill="x", pady=(0, 6))
+        tk.Label(self.panel, text="\n".join(mods) or T("Noch keine Mods in dieser Kategorie."),
+                 **{**text, "fg": MUTED}).pack(fill="x")
+        if cat == BASE_CAT:
+            tk.Label(self.panel, text=T("Diese Kategorie ist fest und kann nicht gelöscht werden."),
+                     **{**text, "fg": MUTED}).pack(side="bottom", fill="x")
+            return
+        tk.Button(self.panel, text=T("🗑  Kategorie löschen"), command=lambda: self.delete_category(cat),
+                  bg="#c0392b", fg="white", activebackground="#a93226", activeforeground="white",
+                  relief="flat", bd=0, font=(FONT, 10, "bold"), pady=6, cursor="hand2"
+                  ).pack(side="bottom", fill="x", pady=(8, 0))
+        rename = self.button(self.panel, T("Umbenennen"), lambda: self.rename_category(cat))
+        rename.config(bg=HOVER)
+        rename.pack(side="bottom", fill="x")
+
     def draw_panel(self):
         for child in self.panel.winfo_children():
             child.destroy()
         mod = self.selected
         text = {"bg": CARD, "fg": TEXT, "anchor": "w", "justify": "left", "wraplength": 280}
+        cat = getattr(self, "selected_cat", None)
+        if cat in self.cfg["categories"]:
+            self.draw_category_panel(cat, text)
+            return
         if not mod or not (MODS / mod).is_dir():
             tk.Label(self.panel, text=T('Klicke auf einen Mod, um Details, Kategorie, Konflikte und Optionen zu sehen.'),
                      **{**text, "fg": MUTED}).pack(fill="x")
@@ -1715,8 +1770,12 @@ class Launcher(tk.Tk):
                              relief="flat", font=(FONT, 9, "bold"))
         self.style.map("Treeview", background=[("selected", color)], foreground=[("selected", fg)])
         self.style.map("Treeview.Heading", background=[("active", HOVER)])
-        self.style.map("TCombobox", fieldbackground=[("readonly", "white")],
-                       foreground=[("readonly", "black")])
+        self.style.configure("TCombobox", background=HOVER, arrowcolor=TEXT, bordercolor=HOVER,
+                             lightcolor=HOVER, darkcolor=HOVER)
+        self.style.map("TCombobox", fieldbackground=[("readonly", BG)], foreground=[("readonly", TEXT)],
+                       selectbackground=[("readonly", BG)], selectforeground=[("readonly", TEXT)])
+        for option, value in (("background", CARD), ("foreground", TEXT), ("selectBackground", HOVER)):
+            self.option_add(f"*TCombobox*Listbox.{option}", value)
     # --- Spielordner, Installation & Start ---
     def game_dir(self):
         game = Path(self.cfg["game"])
