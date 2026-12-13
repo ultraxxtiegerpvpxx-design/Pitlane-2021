@@ -26,7 +26,9 @@ APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
 LOCAL_SCRIPT = APP_DIR / "pitlane_2021.py"
 
 # --- GitHub Online-Updater Konfiguration ---
-DEFAULT_UPDATE_URL = ""
+DEFAULT_UPDATE_URL = "https://raw.githubusercontent.com/ultraxxtiegerpvpxx-design/Pitlane-2021/main/pitlane_2021.py"
+UPDATE_SECONDS = 15  # so oft wird GitHub gefragt
+ETAGS = {}  # URL -> (ETag, Datei): Unverändertes wird nicht erneut heruntergeladen
 
 BASE = Path.home() / "Pitlane2021"
 MODS = BASE / "mods"
@@ -77,21 +79,29 @@ def fetch_github_script(url: str) -> bytes:
     raw_url = normalize_github_url(url)
     if not raw_url.startswith(("https://", "http://")):
         raise ValueError(T('Bitte gib eine gültige GitHub-URL an (https://...).'))
-    sep = "&" if "?" in raw_url else "?"
-    no_cache_url = f"{raw_url}{sep}t={int(time.time())}"
     req = urllib.request.Request(
-        no_cache_url,
+        raw_url,
         headers={
             "User-Agent": "Pitlane2021-Updater",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
         },
     )
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        data = resp.read()
+    cached = ETAGS.get(raw_url)
+    if cached:
+        req.add_header("If-None-Match", cached[0])
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data, etag = resp.read(), resp.headers.get("ETag")
+    except urllib.error.HTTPError as e:
+        if e.code == 304 and cached:
+            return cached[1]
+        raise
     if not data or b"class Launcher" not in data:
         raise ValueError(T('Die geladene Datei ist keine gültige Pitlane-2021-Datei.'))
     compile(data, "github_pitlane_2021.py", "exec")
+    if etag:
+        ETAGS[raw_url] = (etag, data)
     return data
 
 
@@ -231,6 +241,8 @@ LANG_DIR = APP_DIR / "languages"  # deutsch.txt, english.txt, news_*.txt
 DISCORD_URL = "https://discord.gg/vjMEaYwHgj"
 TEXTS = {}
 ENGLISH = {
+    'Update verfügbar': 'Update available',
+    'Automatisch auf GitHub nach Updates suchen': 'Check GitHub for updates automatically',
     'Unterstützte Spiele': 'Supported games',
     'SPIELE': 'GAMES',
     'Discord beitreten': 'Join Discord',
@@ -386,6 +398,10 @@ ENGLISH = {
 NEWS = {"deutsch": "Willkommen bei F1 Pitlane!\n\nNeu: Home-Seite, Sprachen und Kategorien mit Ziehen und Ablegen.",
         "english": "Welcome to F1 Pitlane!\n\nNew: home page, languages and drag and drop categories."}
 CHANGELOG = [  # (Version, Datum, Deutsch, English) - bei jeder Änderung oben ergänzen
+    ("1.15", "13.12.2026", "Der Launcher sucht alle 15 Sekunden automatisch auf GitHub nach Updates.",
+     "The launcher now checks GitHub for updates automatically every 15 seconds."),
+    ("1.14", "13.12.2026", "Spielebilder kommen automatisch von deinen installierten Spielen.",
+     "Game images are now taken automatically from your installed games."),
     ("1.13", "13.12.2026", "Unterstützte Spiele auf der Home-Seite: F1 2017 bis F1 24, mit eigenen Bildern.",
      "Supported games on the home page: F1 2017 to F1 24, with your own images."),
     ("1.12", "13.12.2026", "Komplett neues Design mit linker Leiste, neuen Symbolen und Farben. Discord statt GitHub auf der Home-Seite.",
@@ -516,6 +532,56 @@ def detect_copies(gid):
     return found
 
 
+COVER_SCRIPT = """
+Add-Type -AssemblyName System.Drawing
+if ($env:SRC -like '*.exe') { $img = [System.Drawing.Icon]::ExtractAssociatedIcon($env:SRC).ToBitmap() }
+else { $img = [System.Drawing.Image]::FromFile($env:SRC) }
+$f = [Math]::Min(1, 200 / [Math]::Max($img.Width, $img.Height))
+$out = New-Object System.Drawing.Bitmap $img, ([int]($img.Width * $f)), ([int]($img.Height * $f))
+$out.Save($env:DST, [System.Drawing.Imaging.ImageFormat]::Png)
+"""
+
+
+def steam_art(gid):
+    """Titelbild, das Steam für die Bibliothek gespeichert hat."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            cache = Path(winreg.QueryValueEx(key, "SteamPath")[0]) / "appcache" / "librarycache"
+        appid = GAMES[gid]["steam"]
+        for name in ("header.jpg", "library_header.jpg", "library_600x900.jpg"):
+            old = cache / f"{appid}_{name}"
+            if old.is_file():
+                return old
+            found = next((cache / appid).rglob(name), None)
+            if found:
+                return found
+    except OSError:
+        pass
+    return None
+
+
+def extract_covers(installed):
+    """Bilder der installierten Spiele als PNG nach covers/ legen (Steam-Bild, sonst Exe-Symbol)."""
+    folder = APP_DIR / "covers"
+    for gid, game in installed.items():
+        target = folder / f"{gid}.png"
+        if target.is_file() or os.name != "nt":
+            continue
+        source = steam_art(gid) or next(Path(game).glob(GAMES[gid]["exe"]), None)
+        if not source:
+            continue
+        try:
+            folder.mkdir(exist_ok=True)
+            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", COVER_SCRIPT],
+                           env={**os.environ, "SRC": str(source), "DST": str(target)},
+                           capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # ohne Bild weitermachen
+
+
 class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -543,6 +609,7 @@ class Launcher(tk.Tk):
         set_game_paths(self.cfg["current"])
         MODS.mkdir(parents=True, exist_ok=True)
         self.popup = None
+        self.installed = {}
         if not self.cfg.get("profiles"):
             self.cfg["profiles"] = {"Default": list(self.cfg["enabled"])}
             self.cfg["profile"] = "Default"
@@ -677,14 +744,14 @@ class Launcher(tk.Tk):
         self.apply_options()
         self.show("Home")
         self.update_badge()
+        self.load_covers()
         version = CHANGELOG[0][0]
         if self.cfg.get("version") != version:
             self.cfg["version"] = version
             self.after(600, lambda: self.notify("launcher", T("Launcher aktualisiert"),
                                                 T("Version {} ist installiert.").format(version)))
         self.watch_for_updates()
-        if self.cfg.get("auto_update_check") and self.cfg.get("update_url"):
-            self.after(1200, lambda: self.check_remote_update(silent=True))
+        self.after(1500, self.poll_github)
     # --- Live- & GitHub-Update-System ---
     def show_update_banner(self, code_bytes: bytes, source: str):
         self.pending_update_bytes = code_bytes
@@ -714,6 +781,12 @@ class Launcher(tk.Tk):
         self.play_btn.pack_forget()
         box.pack(side="right", padx=6, pady=4, before=self.version_lbl)
 
+    def poll_github(self):
+        """Regelmäßig im Hintergrund nachsehen (abschaltbar unter Optionen → Updates)."""
+        if self.cfg.get("auto_update_check", True) and self.cfg.get("update_url"):
+            self.check_remote_update(silent=True)
+        self.after(UPDATE_SECONDS * 1000, self.poll_github)
+
     def watch_for_updates(self):
         """Prüft alle 2 Sekunden, ob eine neue pitlane_2021.py im Ordner liegt."""
         try:
@@ -741,7 +814,7 @@ class Launcher(tk.Tk):
                     T('Trage unter Optionen eine GitHub-URL zu deiner pitlane_2021.py ein,\num Online-Updates zu nutzen.\n\nLokale Änderungen an pitlane_2021.py im Launcher-Ordner werden\nbereits vollautomatisch erkannt.')
                 )
             return
-        if hasattr(self, "update_status_lbl"):
+        if hasattr(self, "update_status_lbl") and not silent:
             self.update_status_lbl.config(text=T('Suche auf GitHub nach Updates...'), fg=MUTED)
         def worker():
             try:
@@ -760,6 +833,10 @@ class Launcher(tk.Tk):
                 messagebox.showerror(T('GitHub-Update fehlgeschlagen'), str(error))
             return
         if has_update:
+            if version_of(remote_bytes) != getattr(self, "announced", None):  # nur einmal melden
+                self.announced = version_of(remote_bytes)
+                self.notify("launcher", T("Update verfügbar"),
+                            "Launcher " + ".".join(map(str, self.announced)))
             self.show_update_banner(remote_bytes, "github")
             if hasattr(self, "update_status_lbl"):
                 self.update_status_lbl.config(text=T('Neue Version auf GitHub verfügbar!'), fg="#2ecc71")
@@ -1828,21 +1905,9 @@ class Launcher(tk.Tk):
         games = tk.Frame(card, bg=CARD)
         for column in range(4):
             games.columnconfigure(column, weight=1, uniform="games")
-        for number, (gid, info) in enumerate(GAMES.items()):
-            tile = tk.Frame(games, bg=HOVER, padx=4, pady=8, cursor="hand2")
-            tile.grid(row=number // 4, column=number % 4, sticky="nsew", padx=4, pady=4)
-            image = self.cover(gid, 100)
-            if image:
-                picture = tk.Label(tile, image=image, bg=HOVER)
-                picture.image = image  # Referenz halten
-            else:
-                picture = tk.Label(tile, text=info["name"].split()[-1], bg=BG, fg=MUTED, width=8, height=3,
-                                   font=(FONT, 12, "bold italic"))
-            picture.pack()
-            name = tk.Label(tile, text=info["name"], bg=HOVER, fg=TEXT, font=(FONT, 10, "bold"))
-            name.pack(pady=(6, 0))
-            for widget in (tile, picture, name):
-                widget.bind("<Button-1>", lambda e, g=gid: self.switch_game(g))
+        self.tiles = games
+        self.draw_tiles()
+
         tabs = {}
 
         def choose(key):
@@ -1857,6 +1922,46 @@ class Launcher(tk.Tk):
             tabs[key] = (label, body)
         choose("news")
         self.home_tabs = choose
+
+    def draw_tiles(self):
+        for child in self.tiles.winfo_children():
+            child.destroy()
+        for number, (gid, info) in enumerate(GAMES.items()):
+            tile = tk.Frame(self.tiles, bg=HOVER, padx=4, pady=8, cursor="hand2")
+            tile.grid(row=number // 4, column=number % 4, sticky="nsew", padx=4, pady=4)
+            image = self.cover(gid, 100)
+            if image:
+                picture = tk.Label(tile, image=image, bg=HOVER)
+                picture.image = image  # Referenz halten
+            else:  # nicht installiert: kein Bild
+                installed = gid in self.installed
+                picture = tk.Label(tile, text=info["name"].split()[-1] if installed else T("Nicht gefunden"),
+                                   bg=HOVER, fg=MUTED, height=3, font=(FONT, 10))
+            picture.pack()
+            name = tk.Label(tile, text=info["name"], bg=HOVER, fg=TEXT if gid in self.installed else MUTED,
+                            font=(FONT, 10, "bold"))
+            name.pack(pady=(6, 0))
+            for widget in (tile, picture, name):
+                widget.bind("<Button-1>", lambda e, g=gid: self.switch_game(g))
+
+    def load_covers(self):
+        """Installierte Spiele suchen und deren Bilder im Hintergrund holen."""
+        for gid in GAMES:
+            state = self.cfg if gid == self.cfg["current"] else self.cfg.get("states", {}).get(gid, {})
+            paths = [state.get("game"), *detect_copies(gid)]
+            found = next((p for p in paths if has_game(p, gid)), None)
+            if found:
+                self.installed[gid] = found
+        worker = threading.Thread(target=extract_covers, args=(dict(self.installed),), daemon=True)
+        worker.start()
+
+        def wait():
+            if worker.is_alive():
+                self.after(300, wait)
+                return
+            self.draw_tiles()
+            self.draw_game_button()
+        wait()
 
     def build_options(self, frame):
         side = tk.Frame(frame, bg=BAR, width=200, padx=10, pady=10)
@@ -1939,7 +2044,7 @@ class Launcher(tk.Tk):
                              insertbackground=TEXT, relief="flat", bd=6, font=(FONT, 9))
         url_entry.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(12, 0), pady=6)
         self.auto_up_var = tk.BooleanVar(value=self.cfg.get("auto_update_check", True))
-        tk.Checkbutton(up_card, text=T('Beim Start automatisch auf GitHub nach Updates suchen'),
+        tk.Checkbutton(up_card, text=T('Automatisch auf GitHub nach Updates suchen'),
                        variable=self.auto_up_var, selectcolor=BG, activebackground=CARD,
                        activeforeground=TEXT, **label
                        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 8))
@@ -2027,6 +2132,7 @@ class Launcher(tk.Tk):
         self.cfg["game"] = folder
         save(CONFIG, self.cfg)
         self.refresh()
+        self.load_covers()
 
     def known_copies(self):
         paths = [*self.cfg.get("copies", []), self.cfg["game"], *detect_copies(self.cfg["current"])]
@@ -2067,7 +2173,7 @@ class Launcher(tk.Tk):
     def cover(self, gid, size=44):
         """Eigenes Bild aus covers/<spiel>.png, sonst None."""
         file = APP_DIR / "covers" / f"{gid}.png"
-        if not file.is_file():
+        if not file.is_file() or gid not in self.installed:
             return None
         try:
             image = tk.PhotoImage(file=str(file))
