@@ -231,6 +231,7 @@ LANG_DIR = APP_DIR / "languages"  # deutsch.txt, english.txt, news_*.txt
 REPO_URL = "https://github.com/ultraxxtiegerpvpxx-design/Pitlane-2021"
 TEXTS = {}
 ENGLISH = {
+    '⬆  Update installieren': '⬆  Install update',
     'Noch keine Mods in dieser Kategorie.': 'No mods in this category yet.',
     'Diese Kategorie ist fest und kann nicht gelöscht werden.': 'This category is fixed and cannot be deleted.',
     '🗑  Kategorie löschen': '🗑  Delete category',
@@ -373,6 +374,10 @@ ENGLISH = {
 NEWS = {"deutsch": "Willkommen bei F1 Pitlane!\n\nNeu: Home-Seite, Sprachen und Kategorien mit Ziehen und Ablegen.",
         "english": "Welcome to F1 Pitlane!\n\nNew: home page, languages and drag and drop categories."}
 CHANGELOG = [  # (Version, Datum, Deutsch, English) - bei jeder Änderung oben ergänzen
+    ("1.10", "13.12.2026", "Neue Update-Fläche unten rechts mit Pfeil-Symbol und Versionsnummer.",
+     "New update button at the bottom right with arrow icon and version number."),
+    ("1.9", "13.12.2026", "Updates erscheinen auf dem Start-Knopf, daneben steht die Version. Ältere GitHub-Stände werden ignoriert.",
+     "Updates appear on the start button, with the version next to it. Older GitHub files are ignored."),
     ("1.8", "13.12.2026", "Weniger weißes Aufblitzen beim Verschieben, dunkle Auswahlfelder.",
      "Less white flashing when moving things, dark dropdowns."),
     ("1.7", "13.12.2026", "Kategorien anklicken: Seitenleiste mit Umbenennen und Löschen.",
@@ -420,6 +425,12 @@ def load_language(name):
 
 
 BASE_CAT = "Base Files"  # feste Kategorie ganz oben (Modular Mods)
+
+
+def version_of(code):
+    """Höchste Versionsnummer aus dem CHANGELOG einer Launcher-Datei, z. B. (1, 9)."""
+    found = re.findall(rb'\("(\d+(?:\.\d+)+)",', code)
+    return max((tuple(map(int, v.split(b"."))) for v in found), default=())
 
 
 class Launcher(tk.Tk):
@@ -474,18 +485,17 @@ class Launcher(tk.Tk):
         tk.Label(top, text="F1 PITLANE", bg=BAR, fg=TEXT,
                  font=(FONT, 15, "bold italic")).pack(side="left", padx=16)
 
-        self.update_btn = tk.Button(
-            top, text=T('⬆  UPDATE VERFÜGBAR'), command=self.apply_update,
-            bg="#2ecc71", fg="#0f1115", activebackground="#27ae60", activeforeground="#0f1115",
-            relief="flat", bd=0, font=(FONT, 9, "bold"), padx=12, pady=6, cursor="hand2"
-        )
-
         # Fußleiste
         bottom = tk.Frame(self, bg=BAR)
         bottom.pack(side="bottom", fill="x")
         play = self.button(bottom, T('▶  F1 2021 starten'), self.play, accent=True)
         play.config(font=(FONT, 13, "bold"), padx=32, pady=14)
         play.pack(side="right")
+        self.play_btn = play
+        self.version_lbl = tk.Label(bottom, text=f"v{CHANGELOG[0][0]}", bg=BAR, fg=MUTED, font=(FONT, 9))
+        self.version_lbl.pack(side="right", padx=12)
+        self.update_box = tk.Canvas(bottom, width=240, height=58, bg=BAR, highlightthickness=0, cursor="hand2")
+        self.update_box.bind("<Button-1>", lambda e: self.apply_update())
         vanilla = self.button(bottom, T('Vanilla starten'), self.play_vanilla)
         vanilla.config(pady=14)
         vanilla.pack(side="right", padx=(0, 8))
@@ -580,10 +590,30 @@ class Launcher(tk.Tk):
     def show_update_banner(self, code_bytes: bytes, source: str):
         self.pending_update_bytes = code_bytes
         self.update_source = source
-        label = T('⬆  GITHUB-UPDATE') if source == "github" else T('⬆  UPDATE VERFÜGBAR')
-        self.update_btn.config(text=label)
-        if not self.update_btn.winfo_ismapped():
-            self.update_btn.pack(side="right", padx=16, pady=8)
+        self.set_play_button()
+
+    def set_play_button(self):
+        """Liegt ein Update bereit, ersetzt die Update-Fläche den Start-Knopf."""
+        if not self.pending_update_bytes:
+            self.update_box.pack_forget()
+            self.play_btn.pack(side="right", before=self.version_lbl)
+            return
+        color = self.cfg["color"] or ACCENT
+        red, green, blue = (v / 257 for v in self.winfo_rgb(color))
+        ink = "black" if 0.299 * red + 0.587 * green + 0.114 * blue > 140 else "white"
+        box = self.update_box
+        box.delete("all")
+        # abgerundete Fläche: dicke, runde Umrandung um ein Rechteck
+        box.create_polygon(8, 8, 232, 8, 232, 50, 8, 50, fill=color, outline=color, width=14, joinstyle="round")
+        box.create_oval(18, 18, 40, 40, outline=ink, width=2)
+        box.create_line(29, 35, 29, 24, fill=ink, width=2, capstyle="round")
+        box.create_line(24, 28, 29, 23, 34, 28, fill=ink, width=2, capstyle="round", joinstyle="round")
+        new = version_of(self.pending_update_bytes)
+        box.create_text(54, 20, text="Update", anchor="w", fill=ink, font=(FONT, 13, "bold"))
+        box.create_text(54, 40, text="Launcher " + ".".join(map(str, new)), anchor="w", fill=ink, font=(FONT, 9))
+        self.play_btn.pack_forget()
+        box.pack(side="right", padx=6, pady=4, before=self.version_lbl)
+
     def watch_for_updates(self):
         """Prüft alle 2 Sekunden, ob eine neue pitlane_2021.py im Ordner liegt."""
         try:
@@ -597,8 +627,7 @@ class Launcher(tk.Tk):
                         pass
                 elif self.update_source == "local":
                     self.pending_update_bytes = None
-                    if self.update_btn.winfo_ismapped():
-                        self.update_btn.pack_forget()
+                    self.set_play_button()
         except OSError:
             pass
         self.after(2000, self.watch_for_updates)
@@ -617,7 +646,8 @@ class Launcher(tk.Tk):
         def worker():
             try:
                 remote_bytes = fetch_github_script(url)
-                has_update = file_hash(remote_bytes) != self.running_hash
+                has_update = (file_hash(remote_bytes) != self.running_hash
+                              and version_of(remote_bytes) > version_of(f'("{CHANGELOG[0][0]}",'.encode()))
                 self.after(0, lambda: self._on_remote_checked(remote_bytes, has_update, None, silent))
             except Exception as exc:
                 self.after(0, lambda e=exc: self._on_remote_checked(None, False, e, silent))
@@ -1763,6 +1793,7 @@ class Launcher(tk.Tk):
         self.update_badge()
         for widget in self.accent_widgets:
             widget.config(bg=color, fg=fg, activebackground=color, activeforeground=fg)
+        self.set_play_button()
         self.refresh()
         self.style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT,
                              rowheight=32, borderwidth=0, font=(FONT, 10))
