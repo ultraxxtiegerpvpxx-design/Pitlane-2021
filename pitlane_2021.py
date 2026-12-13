@@ -231,6 +231,8 @@ LANG_DIR = APP_DIR / "languages"  # deutsch.txt, english.txt, news_*.txt
 DISCORD_URL = "https://discord.gg/vjMEaYwHgj"
 TEXTS = {}
 ENGLISH = {
+    'Unterstützte Spiele': 'Supported games',
+    'SPIELE': 'GAMES',
     'Discord beitreten': 'Join Discord',
     'Meldungen': 'Alerts',
     '▶  {} starten': '▶  Start {}',
@@ -384,6 +386,8 @@ ENGLISH = {
 NEWS = {"deutsch": "Willkommen bei F1 Pitlane!\n\nNeu: Home-Seite, Sprachen und Kategorien mit Ziehen und Ablegen.",
         "english": "Welcome to F1 Pitlane!\n\nNew: home page, languages and drag and drop categories."}
 CHANGELOG = [  # (Version, Datum, Deutsch, English) - bei jeder Änderung oben ergänzen
+    ("1.13", "13.12.2026", "Unterstützte Spiele auf der Home-Seite: F1 2017 bis F1 24, mit eigenen Bildern.",
+     "Supported games on the home page: F1 2017 to F1 24, with your own images."),
     ("1.12", "13.12.2026", "Komplett neues Design mit linker Leiste, neuen Symbolen und Farben. Discord statt GitHub auf der Home-Seite.",
      "Completely new design with side rail, new icons and colours. Discord replaces GitHub on the home page."),
     ("1.11", "13.12.2026", "F1 2019 dazu: Spielauswahl unten links, eigene Mods je Spiel, Wechsel zwischen Steam und EA App.",
@@ -448,8 +452,14 @@ def version_of(code):
 
 
 GAMES = {  # neue Spiele hier ergänzen
-    "f1_2021": {"name": "F1 2021", "exe": "F1_2021*.exe", "steam": "1134570", "url": MOD_URL},
+    "f1_2017": {"name": "F1 2017", "exe": "F1_2017*.exe", "steam": "515220", "url": "https://overtake.gg/tags/f1-2017/"},
+    "f1_2018": {"name": "F1 2018", "exe": "F1_2018*.exe", "steam": "737800", "url": "https://overtake.gg/tags/f1-2018/"},
     "f1_2019": {"name": "F1 2019", "exe": "F1_2019*.exe", "steam": "928600", "url": "https://overtake.gg/tags/f1-2019/"},
+    "f1_2020": {"name": "F1 2020", "exe": "F1_2020*.exe", "steam": "1080110", "url": "https://overtake.gg/tags/f1-2020/"},
+    "f1_2021": {"name": "F1 2021", "exe": "F1_2021*.exe", "steam": "1134570", "url": MOD_URL},
+    "f1_22": {"name": "F1 22", "exe": "F1_22*.exe", "steam": "1692250", "url": "https://overtake.gg/tags/f1-22/"},
+    "f1_23": {"name": "F1 23", "exe": "F1_23*.exe", "steam": "2108330", "url": "https://overtake.gg/tags/f1-23/"},
+    "f1_24": {"name": "F1 24", "exe": "F1_24*.exe", "steam": "2488620", "url": "https://overtake.gg/tags/f1-24/"},
 }
 STATE_KEYS = ("game", "copies", "enabled", "profiles", "profile", "categories",
               "mod_categories", "values", "imported")
@@ -1656,7 +1666,7 @@ class Launcher(tk.Tk):
         except (OSError, UnicodeError):
             news = NEWS[lang]
         log = "\n\n".join(f"{v}   ·   {date}\n{en if lang == 'english' else de}" for v, date, de, en in CHANGELOG)
-        for title, content, side, width in ((T("Änderungen"), log, "right", 34), (T("Neuigkeiten"), news, "left", 40)):
+        for title, content, side, width in ((T("Änderungen"), log, "right", 34),):
             card = tk.Frame(page, bg=CARD, padx=14, pady=12)
             card.pack(side=side, fill="both", expand=side == "left", padx=(12, 0) if side == "right" else 0)
             tk.Label(card, text=title, bg=CARD, fg=TEXT, font=(FONT, 13, "bold")).pack(anchor="w", pady=(0, 8))
@@ -1665,6 +1675,7 @@ class Launcher(tk.Tk):
             box.insert("1.0", content)
             box.config(state="disabled")
             box.pack(fill="both", expand=True)
+        self.build_home_tabs(page, news)
 
     # --- Benachrichtigungen ---
     def notify(self, category, title, text):
@@ -1800,6 +1811,53 @@ class Launcher(tk.Tk):
             button.config(bg=HOVER if name == key else BAR)
         self.sections[key][0].pack(fill="both", expand=True)
 
+    def build_home_tabs(self, page, news):
+        """Linke Karte mit den Reitern Neuigkeiten und Unterstützte Spiele."""
+        try:
+            (APP_DIR / "covers").mkdir(exist_ok=True)
+        except OSError:
+            pass
+        card = tk.Frame(page, bg=CARD, padx=14, pady=12)
+        card.pack(side="left", fill="both", expand=True)
+        head = tk.Frame(card, bg=CARD)
+        head.pack(fill="x", pady=(0, 10))
+        text = tk.Text(card, width=40, bg=CARD, fg=TEXT, relief="flat", bd=0, highlightthickness=0,
+                       wrap="word", font=(FONT, 10))
+        text.insert("1.0", news)
+        text.config(state="disabled")
+        games = tk.Frame(card, bg=CARD)
+        for column in range(4):
+            games.columnconfigure(column, weight=1, uniform="games")
+        for number, (gid, info) in enumerate(GAMES.items()):
+            tile = tk.Frame(games, bg=HOVER, padx=4, pady=8, cursor="hand2")
+            tile.grid(row=number // 4, column=number % 4, sticky="nsew", padx=4, pady=4)
+            image = self.cover(gid, 100)
+            if image:
+                picture = tk.Label(tile, image=image, bg=HOVER)
+                picture.image = image  # Referenz halten
+            else:
+                picture = tk.Label(tile, text=info["name"].split()[-1], bg=BG, fg=MUTED, width=8, height=3,
+                                   font=(FONT, 12, "bold italic"))
+            picture.pack()
+            name = tk.Label(tile, text=info["name"], bg=HOVER, fg=TEXT, font=(FONT, 10, "bold"))
+            name.pack(pady=(6, 0))
+            for widget in (tile, picture, name):
+                widget.bind("<Button-1>", lambda e, g=gid: self.switch_game(g))
+        tabs = {}
+
+        def choose(key):
+            for name, (label, body) in tabs.items():
+                label.config(fg="white" if name == key else MUTED)
+                body.pack_forget()
+            tabs[key][1].pack(fill="both", expand=True)
+        for key, title, body in (("news", T("Neuigkeiten"), text), ("games", T("Unterstützte Spiele"), games)):
+            label = tk.Label(head, text=title, bg=CARD, font=(FONT, 13, "bold"), cursor="hand2")
+            label.pack(side="left", padx=(0, 20))
+            label.bind("<Button-1>", lambda e, k=key: choose(k))
+            tabs[key] = (label, body)
+        choose("news")
+        self.home_tabs = choose
+
     def build_options(self, frame):
         side = tk.Frame(frame, bg=BAR, width=200, padx=10, pady=10)
         side.pack(side="left", fill="y", padx=(0, 14))
@@ -1809,7 +1867,7 @@ class Launcher(tk.Tk):
         self.sections = {}
         for group, entries in ((T("ALLGEMEIN"), (("look", "🎨", T("Darstellung")), ("lang", "🌐", T("Sprache")),
                                                ("update", "⟳", "Updates"))),
-                               *((info["name"], ((gid, "🎮", T("Spiel")),)) for gid, info in GAMES.items())):
+                               (T("SPIELE"), tuple((gid, "🎮", info["name"]) for gid, info in GAMES.items()))):
             tk.Label(side, text=group, bg=BAR, fg=MUTED, font=(FONT, 8, "bold"), anchor="w"
                      ).pack(fill="x", pady=(8, 4))
             for key, icon, label in entries:
@@ -2006,7 +2064,7 @@ class Launcher(tk.Tk):
         self.refresh()
         self.set_play_button()
 
-    def cover(self, gid):
+    def cover(self, gid, size=44):
         """Eigenes Bild aus covers/<spiel>.png, sonst None."""
         file = APP_DIR / "covers" / f"{gid}.png"
         if not file.is_file():
@@ -2015,7 +2073,7 @@ class Launcher(tk.Tk):
             image = tk.PhotoImage(file=str(file))
         except tk.TclError:
             return None
-        factor = max(1, -(-max(image.width(), image.height()) // 44))
+        factor = max(1, -(-max(image.width(), image.height()) // size))
         return image.subsample(factor)
 
     def draw_icon(self, canvas, gid):
@@ -2028,7 +2086,7 @@ class Launcher(tk.Tk):
             canvas.create_polygon(8, 8, 40, 8, 40, 40, 8, 40, fill=HOVER, outline=HOVER,
                                   width=10, joinstyle="round")
             canvas.create_text(24, 18, text="F1", fill=TEXT, font=(FONT, 11, "bold italic"))
-            canvas.create_text(24, 33, text=gid[-4:], fill=MUTED, font=(FONT, 8, "bold"))
+            canvas.create_text(24, 33, text=GAMES[gid]["name"].split()[-1], fill=MUTED, font=(FONT, 8, "bold"))
 
     def draw_game_button(self):
         gid = self.cfg["current"]
@@ -2062,11 +2120,13 @@ class Launcher(tk.Tk):
         title = T("Spiel") if kind == "games" else T("Diese Kopie spielen")
         tk.Label(box, text=title, bg=CARD, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x", pady=(0, 4))
         if kind == "games":
-            for gid, info in GAMES.items():
+            grid = tk.Frame(box, bg=CARD)
+            grid.pack()
+            for number, (gid, info) in enumerate(GAMES.items()):
                 state = self.cfg if gid == self.cfg["current"] else self.cfg.get("states", {}).get(gid, {})
                 found = has_game(state.get("game"), gid) or bool(detect_copies(gid))
-                row = tk.Frame(box, bg=HOVER if gid == self.cfg["current"] else CARD, padx=6, pady=4)
-                row.pack(fill="x", pady=1)
+                row = tk.Frame(grid, bg=HOVER if gid == self.cfg["current"] else CARD, padx=6, pady=3)
+                row.grid(row=number % 4, column=number // 4, sticky="ew", padx=2, pady=1)
                 icon = tk.Canvas(row, width=48, height=48, bg=row["bg"], highlightthickness=0)
                 icon.pack(side="left")
                 self.draw_icon(icon, gid)
