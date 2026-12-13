@@ -231,6 +231,14 @@ LANG_DIR = APP_DIR / "languages"  # deutsch.txt, english.txt, news_*.txt
 REPO_URL = "https://github.com/ultraxxtiegerpvpxx-design/Pitlane-2021"
 TEXTS = {}
 ENGLISH = {
+    '▶  {} starten': '▶  Start {}',
+    'Wähle zuerst den Ordner, in dem die {}-exe liegt.': 'First choose the folder that contains the {} exe.',
+    '{}-Spielordner': '{} game folder',
+    'Start fehlgeschlagen': 'Start failed',
+    'Nicht gefunden': 'Not found',
+    'Gefunden': 'Found',
+    'Diese Kopie spielen': 'Play this copy',
+    '📁  Anderen Ordner hinzufügen…': '📁  Add another folder…',
     '⬆  Update installieren': '⬆  Install update',
     'Noch keine Mods in dieser Kategorie.': 'No mods in this category yet.',
     'Diese Kategorie ist fest und kann nicht gelöscht werden.': 'This category is fixed and cannot be deleted.',
@@ -374,6 +382,8 @@ ENGLISH = {
 NEWS = {"deutsch": "Willkommen bei F1 Pitlane!\n\nNeu: Home-Seite, Sprachen und Kategorien mit Ziehen und Ablegen.",
         "english": "Welcome to F1 Pitlane!\n\nNew: home page, languages and drag and drop categories."}
 CHANGELOG = [  # (Version, Datum, Deutsch, English) - bei jeder Änderung oben ergänzen
+    ("1.11", "13.12.2026", "F1 2019 dazu: Spielauswahl unten links, eigene Mods je Spiel, Wechsel zwischen Steam und EA App.",
+     "Added F1 2019: game selector at the bottom left, separate mods per game, switch between Steam and EA app."),
     ("1.10", "13.12.2026", "Neue Update-Fläche unten rechts mit Pfeil-Symbol und Versionsnummer.",
      "New update button at the bottom right with arrow icon and version number."),
     ("1.9", "13.12.2026", "Updates erscheinen auf dem Start-Knopf, daneben steht die Version. Ältere GitHub-Stände werden ignoriert.",
@@ -433,11 +443,69 @@ def version_of(code):
     return max((tuple(map(int, v.split(b"."))) for v in found), default=())
 
 
+GAMES = {  # neue Spiele hier ergänzen
+    "f1_2021": {"name": "F1 2021", "exe": "F1_2021*.exe", "steam": "1134570", "url": MOD_URL},
+    "f1_2019": {"name": "F1 2019", "exe": "F1_2019*.exe", "steam": "928600", "url": "https://overtake.gg/tags/f1-2019/"},
+}
+STATE_KEYS = ("game", "copies", "enabled", "profiles", "profile", "categories",
+              "mod_categories", "values", "imported")
+
+
+def set_game_paths(gid):
+    """Jedes Spiel hat eigene Mods, Backups und Downloads. F1 2021 behält die alten Ordner."""
+    global MODS, BACKUP, MANIFEST, TARGET
+    root = BASE if gid == "f1_2021" else BASE / gid
+    MODS, BACKUP, MANIFEST = root / "mods", root / "backup", root / "manifest.json"
+    TARGET = APP_DIR / ("mods" if gid == "f1_2021" else f"mods_{gid}")
+
+
+def empty_state():
+    return {"game": "", "copies": [], "enabled": [], "profiles": {"Default": []}, "profile": "Default",
+            "categories": [], "mod_categories": {}, "values": {}, "imported": []}
+
+
+def platform_of(path):
+    low = str(path).lower().replace("\\", "/")
+    if "steamapps" in low:
+        return "STEAM"
+    return "EA APP" if "ea games" in low or "origin games" in low else "ORDNER"
+
+
+def has_game(folder, gid):
+    return bool(folder) and any(Path(folder).glob(GAMES[gid]["exe"]))
+
+
+def detect_copies(gid):
+    """Sucht Installationen in den Steam-Bibliotheken und den üblichen EA-Ordnern."""
+    name, found, libraries = GAMES[gid]["name"], [], []
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                steam = Path(winreg.QueryValueEx(key, "SteamPath")[0])
+            libraries.append(steam)
+            vdf = (steam / "steamapps" / "libraryfolders.vdf").read_text(encoding="utf-8", errors="ignore")
+            libraries += [Path(x.replace("\\\\", "\\")) for x in re.findall(r'"path"\s+"([^"]+)"', vdf)]
+        except OSError:
+            pass
+    folders = [lib / "steamapps" / "common" / name for lib in libraries]
+    if os.name == "nt":
+        for drive in "CDEFG":
+            for parent in ("Program Files/EA Games", "Program Files (x86)/Origin Games", "EA Games"):
+                folders.append(Path(f"{drive}:/") / parent / name)
+    for folder in folders:
+        try:
+            if has_game(folder, gid) and str(folder) not in found:
+                found.append(str(folder))
+        except OSError:
+            pass
+    return found
+
+
 class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
         load_font(self)
-        MODS.mkdir(parents=True, exist_ok=True)
         self.cfg = {
             "game": "",
             "enabled": [],
@@ -454,6 +522,11 @@ class Launcher(tk.Tk):
             self.cfg["update_url"] = DEFAULT_UPDATE_URL
         if self.cfg["size"] not in SIZES:
             self.cfg["size"] = "1280x720"
+        if self.cfg.get("current") not in GAMES:
+            self.cfg["current"] = "f1_2021"
+        set_game_paths(self.cfg["current"])
+        MODS.mkdir(parents=True, exist_ok=True)
+        self.popup = None
         if not self.cfg.get("profiles"):
             self.cfg["profiles"] = {"Default": list(self.cfg["enabled"])}
             self.cfg["profile"] = "Default"
@@ -488,7 +561,7 @@ class Launcher(tk.Tk):
         # Fußleiste
         bottom = tk.Frame(self, bg=BAR)
         bottom.pack(side="bottom", fill="x")
-        play = self.button(bottom, T('▶  F1 2021 starten'), self.play, accent=True)
+        play = self.button(bottom, T('▶  {} starten').format(GAMES[self.cfg['current']]['name']), self.play, accent=True)
         play.config(font=(FONT, 13, "bold"), padx=32, pady=14)
         play.pack(side="right")
         self.play_btn = play
@@ -499,10 +572,24 @@ class Launcher(tk.Tk):
         vanilla = self.button(bottom, T('Vanilla starten'), self.play_vanilla)
         vanilla.config(pady=14)
         vanilla.pack(side="right", padx=(0, 8))
-        self.button(bottom, T('Spielordner'), self.choose_game).pack(side="left", padx=(10, 4))
-        self.button(bottom, "📂", self.open_game_folder).pack(side="left", padx=(0, 10))
-        self.status = tk.Label(bottom, bg=BAR, fg=MUTED, font=(FONT, 9))
-        self.status.pack(side="left")
+        selector = tk.Frame(bottom, bg=BAR, cursor="hand2")
+        selector.pack(side="left", padx=8, pady=4)
+        self.icon = tk.Canvas(selector, width=48, height=48, bg=BAR, highlightthickness=0)
+        self.icon.pack(side="left")
+        info = tk.Frame(selector, bg=BAR)
+        info.pack(side="left", padx=10)
+        self.game_name = tk.Label(info, bg=BAR, fg=TEXT, font=(FONT, 11, "bold"), anchor="w")
+        self.game_name.pack(fill="x")
+        row = tk.Frame(info, bg=BAR)
+        row.pack(fill="x")
+        self.badge_lbl = tk.Label(row, bg="#4a3a12", fg="#f0b429", font=(FONT, 8, "bold"), padx=4)
+        self.badge_lbl.pack(side="left")
+        os_lbl = tk.Label(row, text="Windows   ⇕", bg=BAR, fg=MUTED, font=(FONT, 9))
+        os_lbl.pack(side="left", padx=6)
+        self.icon.bind("<Button-1>", lambda e: self.toggle_popup("games"))
+        for widget in (info, self.game_name, row, self.badge_lbl, os_lbl):
+            widget.bind("<Button-1>", lambda e: self.toggle_popup("copies"))
+
         content = tk.Frame(self, bg=BG, padx=12, pady=12)
         content.pack(fill="both", expand=True)
         self.pages = {name: tk.Frame(content, bg=BG) for name in ("Home", "Mods", "Downloads", "Optionen")}
@@ -596,6 +683,7 @@ class Launcher(tk.Tk):
         """Liegt ein Update bereit, ersetzt die Update-Fläche den Start-Knopf."""
         if not self.pending_update_bytes:
             self.update_box.pack_forget()
+            self.play_btn.config(text=T("▶  {} starten").format(GAMES[self.cfg["current"]]["name"]))
             self.play_btn.pack(side="right", before=self.version_lbl)
             return
         color = self.cfg["color"] or ACCENT
@@ -994,7 +1082,7 @@ class Launcher(tk.Tk):
             self.list.yview_scroll(-1 if event.delta > 0 else 1, "units")
     def show(self, name):
         game = self.cfg["game"]
-        if name == "Mods" and game and any(Path(game).glob("F1_2021*.exe")):
+        if name == "Mods" and game and has_game(game, self.cfg["current"]):
             self.import_downloads(Path(game))
         for page in self.pages.values():
             page.pack_forget()
@@ -1020,14 +1108,15 @@ class Launcher(tk.Tk):
             self.frozen_paint = False
 
     def rebuild(self):
-        if hasattr(self, "game_label"):
-            self.game_label.config(text=self.cfg["game"] or T("kein Spielordner gewählt"))
+        for gid, label in getattr(self, "game_labels", {}).items():
+            state = self.cfg if gid == self.cfg["current"] else self.cfg.get("states", {}).get(gid, {})
+            label.config(text=state.get("game") or T("kein Spielordner gewählt"))
         for child in self.rows.winfo_children():
             child.destroy()
         installed = {p.name for p in MODS.iterdir() if p.is_dir()}
         self.cfg["enabled"] = [m for m in self.cfg["enabled"] if m in installed]
         self.sort_base(installed)
-        if installed and any(self.is_base(m) for m in installed):
+        if self.cfg["current"] != "f1_2021" or any(self.is_base(m) for m in installed):
             self.base_hint.pack_forget()
         else:
             self.base_hint.pack(fill="x", pady=(0, 12), after=self.home_banner)
@@ -1092,7 +1181,7 @@ class Launcher(tk.Tk):
                 self.mod_row(name, on, rank, len(enabled_list), name in problem_mods)
         self.draw_profiles()
         self.draw_panel()
-        self.status.config(text=f"F1 2021 · {self.cfg['game'] or 'kein Spielordner gewählt'}")
+        self.draw_game_button()
     def mod_row(self, name, on, rank, total_enabled, has_problem=False):
         is_selected = (self.selected == name)
         row_bg = HOVER if is_selected else CARD
@@ -1464,13 +1553,15 @@ class Launcher(tk.Tk):
         tk.Label(self.panel, text=T('Änderungen gelten beim nächsten Start.'), font=(FONT, 9),
                  **{**text, "fg": MUTED}).pack(side="bottom", fill="x")
     # --- Browser & Downloads ---
-    def open_browser(self, url=MOD_URL):
+    def open_browser(self, url=None):
+        url = url or GAMES[self.cfg["current"]]["url"]
         if importlib.util.find_spec("webview") is None:
             messagebox.showinfo(T('pywebview fehlt'),
                                 T('Installiere es mit:\npython -m pip install pywebview\n\nDie Seite öffnet sich jetzt im normalen Browser.'))
             webbrowser.open(url)
         elif self.browser is None or self.browser.poll() is not None:
-            cmd = [sys.executable, "--browser", url] if getattr(sys, "frozen", False) else [sys.executable, __file__, "--browser", url]
+            start = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, __file__]
+            cmd = [*start, "--game=" + self.cfg["current"], "--browser", url]
             self.browser = subprocess.Popen(cmd)
         elif url == LOGIN_URL:
             messagebox.showinfo(T('Mod Browser offen'), T('Schließe zuerst das Mod-Browser-Fenster.'))
@@ -1686,7 +1777,7 @@ class Launcher(tk.Tk):
         self.sections = {}
         for group, entries in ((T("ALLGEMEIN"), (("look", "🎨", T("Darstellung")), ("lang", "🌐", T("Sprache")),
                                                ("update", "⟳", "Updates"))),
-                               ("F1 2021", (("game", "🎮", T("Spiel")),))):
+                               *((info["name"], ((gid, "🎮", T("Spiel")),)) for gid, info in GAMES.items())):
             tk.Label(side, text=group, bg=BAR, fg=MUTED, font=(FONT, 8, "bold"), anchor="w"
                      ).pack(fill="x", pady=(8, 4))
             for key, icon, label in entries:
@@ -1696,15 +1787,18 @@ class Launcher(tk.Tk):
                 page = tk.Frame(body, bg=BG)
                 self.header(page, label)
                 self.sections[key] = (page, nav)
-        game = tk.Frame(self.sections["game"][0], bg=CARD, padx=20, pady=16)
-        game.pack(fill="x")
-        self.game_label = tk.Label(game, text=self.cfg["game"] or T("kein Spielordner gewählt"), bg=CARD,
-                                   fg=TEXT, wraplength=500, justify="left")
-        self.game_label.pack(anchor="w", pady=(0, 8))
-        for text, command in ((T("Spielordner ändern"), self.choose_game), (T("Ordner öffnen"), self.open_game_folder)):
-            button = self.button(game, text, command)
-            button.config(bg=HOVER)
-            button.pack(side="left", padx=(0, 8))
+        self.game_labels = {}
+        for gid in GAMES:
+            game = tk.Frame(self.sections[gid][0], bg=CARD, padx=20, pady=16)
+            game.pack(fill="x")
+            label = self.game_labels[gid] = tk.Label(game, bg=CARD, fg=TEXT, wraplength=500, justify="left",
+                                                     text=T("kein Spielordner gewählt"))
+            label.pack(anchor="w", pady=(0, 8))
+            for text, command in ((T("Spielordner ändern"), self.choose_game),
+                                  (T("Ordner öffnen"), self.open_game_folder)):
+                button = self.button(game, text, lambda g=gid, c=command: (self.switch_game(g), c()))
+                button.config(bg=HOVER)
+                button.pack(side="left", padx=(0, 8))
         card = tk.Frame(self.sections["look"][0], bg=CARD, padx=20, pady=16)
         card.pack(fill="x", pady=(0, 12))
         lang_row = tk.Frame(self.sections["lang"][0], bg=CARD, padx=20, pady=12)
@@ -1809,22 +1903,165 @@ class Launcher(tk.Tk):
             self.option_add(f"*TCombobox*Listbox.{option}", value)
     # --- Spielordner, Installation & Start ---
     def game_dir(self):
-        game = Path(self.cfg["game"])
-        if not self.cfg["game"] or not any(game.glob("F1_2021*.exe")):
-            messagebox.showerror(T('Spielordner'), T('Wähle zuerst den Ordner, in dem die F1_2021-exe liegt.'))
+        info = GAMES[self.cfg["current"]]
+        if not has_game(self.cfg["game"], self.cfg["current"]):
+            messagebox.showerror(T('Spielordner'),
+                                 T('Wähle zuerst den Ordner, in dem die {}-exe liegt.').format(info["name"]))
             return None
-        return game
+        return Path(self.cfg["game"])
+
     def open_game_folder(self):
         game = self.game_dir()
         if game:
             open_folder(game)
+
     def choose_game(self):
-        folder = filedialog.askdirectory(title=T('F1-2021-Spielordner'))
-        if not folder or not self.restore():
+        info = GAMES[self.cfg["current"]]
+        folder = filedialog.askdirectory(title=T('{}-Spielordner').format(info["name"]))
+        if not folder:
             return
+        if not has_game(folder, self.cfg["current"]):
+            messagebox.showerror(T('Spielordner'),
+                                 T('Wähle zuerst den Ordner, in dem die {}-exe liegt.').format(info["name"]))
+            return
+        self.use_copy(folder)
+
+    def use_copy(self, folder):
+        if folder != self.cfg["game"] and not self.restore():  # alte Kopie zuerst zurücksetzen
+            return
+        copies = self.cfg.setdefault("copies", [])
+        for path in (self.cfg["game"], folder):
+            if path and path not in copies:
+                copies.append(path)
         self.cfg["game"] = folder
         save(CONFIG, self.cfg)
         self.refresh()
+
+    def known_copies(self):
+        paths = [*self.cfg.get("copies", []), self.cfg["game"], *detect_copies(self.cfg["current"])]
+        return [p for p in dict.fromkeys(paths) if has_game(p, self.cfg["current"])]
+
+    def launch(self, game):
+        if platform_of(game) == "STEAM":
+            webbrowser.open(f"steam://rungameid/{GAMES[self.cfg['current']]['steam']}")
+            return
+        exes = sorted(game.glob(GAMES[self.cfg["current"]]["exe"]), key=lambda x: len(x.name))
+        try:
+            subprocess.Popen([str(exes[0])], cwd=str(game))
+        except OSError as e:  # z. B. Start nur mit Administratorrechten
+            messagebox.showerror(T('Start fehlgeschlagen'), str(e))
+
+    def switch_game(self, gid):
+        if gid == self.cfg["current"]:
+            return
+        states = self.cfg.setdefault("states", {})
+        states[self.cfg["current"]] = {k: self.cfg.pop(k) for k in STATE_KEYS if k in self.cfg}
+        self.cfg.update(empty_state())
+        self.cfg.update(states.get(gid, {}))
+        self.cfg["current"] = gid
+        set_game_paths(gid)
+        MODS.mkdir(parents=True, exist_ok=True)
+        self.selected, self.selected_cat, self.active_category = None, None, "ALL"
+        if self.browser and self.browser.poll() is None and \
+                not any(d["state"] == "Lädt" for _, d in self.read_downloads()):
+            self.browser.terminate()  # Mod Browser gehört zum alten Spiel
+        if not self.cfg["game"]:
+            found = self.known_copies()
+            self.cfg["game"] = found[0] if found else ""
+        save(CONFIG, self.cfg)
+        self.draw_profiles()
+        self.refresh()
+        self.set_play_button()
+
+    def cover(self, gid):
+        """Eigenes Bild aus covers/<spiel>.png, sonst None."""
+        file = APP_DIR / "covers" / f"{gid}.png"
+        if not file.is_file():
+            return None
+        try:
+            image = tk.PhotoImage(file=str(file))
+        except tk.TclError:
+            return None
+        factor = max(1, -(-max(image.width(), image.height()) // 44))
+        return image.subsample(factor)
+
+    def draw_icon(self, canvas, gid):
+        canvas.delete("all")
+        image = self.cover(gid)
+        if image:
+            canvas.image = image  # Referenz halten
+            canvas.create_image(24, 24, image=image)
+        else:
+            canvas.create_polygon(8, 8, 40, 8, 40, 40, 8, 40, fill=HOVER, outline=HOVER,
+                                  width=10, joinstyle="round")
+            canvas.create_text(24, 18, text="F1", fill=TEXT, font=(FONT, 11, "bold italic"))
+            canvas.create_text(24, 33, text=gid[-4:], fill=MUTED, font=(FONT, 8, "bold"))
+
+    def draw_game_button(self):
+        gid = self.cfg["current"]
+        self.draw_icon(self.icon, gid)
+        self.game_name.config(text=GAMES[gid]["name"])
+        self.badge_lbl.config(text=platform_of(self.cfg["game"]) if self.cfg["game"] else T("Nicht gefunden"))
+
+    def toggle_popup(self, kind):
+        previous = self.popup
+        if previous:
+            previous.destroy()
+            self.popup = None
+            if previous.kind == kind:
+                return
+        box = self.popup = tk.Frame(self, bg=CARD, padx=8, pady=8, highlightthickness=1,
+                                    highlightbackground=HOVER)
+        box.kind = kind
+        box.place(x=8, rely=1, y=-70, anchor="sw")
+
+        def close_and(action):
+            box.destroy()
+            self.popup = None
+            action()
+
+        def clickable(widget, action):
+            widget.config(cursor="hand2")
+            widget.bind("<Button-1>", lambda e: close_and(action))
+            for child in widget.winfo_children():
+                clickable(child, action)
+
+        title = T("Spiel") if kind == "games" else T("Diese Kopie spielen")
+        tk.Label(box, text=title, bg=CARD, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x", pady=(0, 4))
+        if kind == "games":
+            for gid, info in GAMES.items():
+                state = self.cfg if gid == self.cfg["current"] else self.cfg.get("states", {}).get(gid, {})
+                found = has_game(state.get("game"), gid) or bool(detect_copies(gid))
+                row = tk.Frame(box, bg=HOVER if gid == self.cfg["current"] else CARD, padx=6, pady=4)
+                row.pack(fill="x", pady=1)
+                icon = tk.Canvas(row, width=48, height=48, bg=row["bg"], highlightthickness=0)
+                icon.pack(side="left")
+                self.draw_icon(icon, gid)
+                text = tk.Frame(row, bg=row["bg"])
+                text.pack(side="left", padx=10)
+                tk.Label(text, text=info["name"], bg=row["bg"], fg=TEXT, font=(FONT, 11, "bold"),
+                         anchor="w").pack(fill="x")
+                tk.Label(text, text="●  " + (T("Gefunden") if found else T("Nicht gefunden")), bg=row["bg"],
+                         fg="#2ecc71" if found else MUTED, font=(FONT, 9), anchor="w").pack(fill="x")
+                tk.Label(row, text="✓" if gid == self.cfg["current"] else "  ", bg=row["bg"], fg=TEXT,
+                         width=3).pack(side="right")
+                clickable(row, lambda g=gid: self.switch_game(g))
+        else:
+            for path in self.known_copies():
+                active = path == self.cfg["game"]
+                row = tk.Frame(box, bg=HOVER if active else CARD, padx=8, pady=5)
+                row.pack(fill="x", pady=1)
+                tk.Label(row, text=platform_of(path) + ("   ✓" if active else ""), bg=row["bg"], fg="#f0b429",
+                         font=(FONT, 9, "bold"), anchor="w").pack(fill="x")
+                tk.Label(row, text=path, bg=row["bg"], fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x")
+                clickable(row, lambda f=path: self.use_copy(f))
+            for text, action in ((T("📁  Anderen Ordner hinzufügen…"), self.choose_game),
+                                 (T("Ordner öffnen"), self.open_game_folder)):
+                row = tk.Label(box, text=text, bg=CARD, fg=TEXT, anchor="w", padx=8, pady=5)
+                row.pack(fill="x")
+                clickable(row, action)
+        box.lift()
+
     def unpack(self, archive, game):
         """Entpackt ein Archiv nach MODS und findet darin die Spielordner-Struktur."""
         dest = MODS / archive.stem
@@ -1958,7 +2195,7 @@ class Launcher(tk.Tk):
             return
         if not self.restore():
             return
-        webbrowser.open(f"steam://rungameid/{STEAM_ID}")
+        self.launch(game)
     def play(self):
         game = self.game_dir()
         if not game:
@@ -1975,8 +2212,11 @@ class Launcher(tk.Tk):
             messagebox.showerror(T('Mods nicht angewendet'), str(e))
             self.restore()
             return
-        webbrowser.open(f"steam://rungameid/{STEAM_ID}")
+        self.launch(game)
 def run():
+    for arg in sys.argv:
+        if arg.startswith("--game=") and arg[7:] in GAMES:
+            set_game_paths(arg[7:])
     if "--browser" in sys.argv:
         browser_window(sys.argv[-1] if sys.argv[-1].startswith("https://") else MOD_URL)
     else:
