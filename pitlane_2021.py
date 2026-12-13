@@ -41,8 +41,8 @@ DOWNLOADS = BASE / "downloads"  # je Download eine Statusdatei
 TARGET = APP_DIR / "mods"       # Ordner "mods" neben dem Launcher
 FONT_DIR = APP_DIR / "fonts"    # hier die F1-Schrift ablegen
 
-BG, BAR, CARD, HOVER, TEXT, MUTED = "#15181d", "#0f1115", "#1d2128", "#282d36", "#eef0f3", "#8b93a1"
-ACCENT = "#e8590c"
+BG, BAR, CARD, HOVER, TEXT, MUTED = "#0b1220", "#060b14", "#121b2c", "#1e2c47", "#eef4ff", "#7f8fab"
+ACCENT = "#14c8b8"
 SIZES = ["900x560", "1024x640", "1280x720", "1600x900"]
 FONT = "Segoe UI"
 COLORS = ["#4fb3c8", "#e07a6b", "#8ac36b", "#d9a441", "#9b83d6", "#5c8fe0"]
@@ -228,9 +228,11 @@ def round_rect(canvas, x1, y1, x2, y2, r, **kwargs):
 
 
 LANG_DIR = APP_DIR / "languages"  # deutsch.txt, english.txt, news_*.txt
-REPO_URL = "https://github.com/ultraxxtiegerpvpxx-design/Pitlane-2021"
+DISCORD_URL = "https://discord.gg/vjMEaYwHgj"
 TEXTS = {}
 ENGLISH = {
+    'Discord beitreten': 'Join Discord',
+    'Meldungen': 'Alerts',
     '▶  {} starten': '▶  Start {}',
     'Wähle zuerst den Ordner, in dem die {}-exe liegt.': 'First choose the folder that contains the {} exe.',
     '{}-Spielordner': '{} game folder',
@@ -382,6 +384,8 @@ ENGLISH = {
 NEWS = {"deutsch": "Willkommen bei F1 Pitlane!\n\nNeu: Home-Seite, Sprachen und Kategorien mit Ziehen und Ablegen.",
         "english": "Welcome to F1 Pitlane!\n\nNew: home page, languages and drag and drop categories."}
 CHANGELOG = [  # (Version, Datum, Deutsch, English) - bei jeder Änderung oben ergänzen
+    ("1.12", "13.12.2026", "Komplett neues Design mit linker Leiste, neuen Symbolen und Farben. Discord statt GitHub auf der Home-Seite.",
+     "Completely new design with side rail, new icons and colours. Discord replaces GitHub on the home page."),
     ("1.11", "13.12.2026", "F1 2019 dazu: Spielauswahl unten links, eigene Mods je Spiel, Wechsel zwischen Steam und EA App.",
      "Added F1 2019: game selector at the bottom left, separate mods per game, switch between Steam and EA app."),
     ("1.10", "13.12.2026", "Neue Update-Fläche unten rechts mit Pfeil-Symbol und Versionsnummer.",
@@ -522,6 +526,8 @@ class Launcher(tk.Tk):
             self.cfg["update_url"] = DEFAULT_UPDATE_URL
         if self.cfg["size"] not in SIZES:
             self.cfg["size"] = "1280x720"
+        if not self.cfg.get("look2"):  # neues Design mit eigener Standardfarbe
+            self.cfg.update(look2=True, color="")
         if self.cfg.get("current") not in GAMES:
             self.cfg["current"] = "f1_2021"
         set_game_paths(self.cfg["current"])
@@ -553,10 +559,16 @@ class Launcher(tk.Tk):
         self.search_var.trace_add("write", lambda *_: self.refresh())
 
         # Kopfleiste
-        top = tk.Frame(self, bg=BAR)
-        top.pack(side="top", fill="x")
-        tk.Label(top, text="F1 PITLANE", bg=BAR, fg=TEXT,
-                 font=(FONT, 15, "bold italic")).pack(side="left", padx=16)
+        rail = tk.Frame(self, bg=BAR)
+        rail.pack(side="left", fill="y")
+        logo = tk.Canvas(rail, width=96, height=64, bg=BAR, highlightthickness=0)
+        logo.pack()
+        logo.create_text(48, 26, text="F1", fill=TEXT, font=(FONT, 20, "bold italic"))
+        logo.create_text(48, 50, text="PITLANE", fill=MUTED, font=(FONT, 8, "bold"))
+        for x in range(6):  # kleine Zielflagge unter dem Logo
+            for y in range(2):
+                if (x + y) % 2 == 0:
+                    logo.create_rectangle(33 + x * 5, 57 + y * 3, 38 + x * 5, 60 + y * 3, fill=TEXT, width=0)
 
         # Fußleiste
         bottom = tk.Frame(self, bg=BAR)
@@ -593,28 +605,18 @@ class Launcher(tk.Tk):
         content = tk.Frame(self, bg=BG, padx=12, pady=12)
         content.pack(fill="both", expand=True)
         self.pages = {name: tk.Frame(content, bg=BG) for name in ("Home", "Mods", "Downloads", "Optionen")}
-        gear = self.button(top, "⚙", lambda: self.show("Optionen"))
-        gear.config(bg=BAR, font=(FONT, 15))
-        gear.pack(side="right", padx=(2, 12))
-        bell_box = tk.Frame(top, bg=BAR)
-        bell_box.pack(side="right")
-        bell = self.button(bell_box, "🔔", self.toggle_notifications)
-        bell.config(bg=BAR, font=(FONT, 14))
-        bell.pack()
-        self.badge = tk.Label(bell_box, font=(FONT, 7, "bold"), padx=3)
         self.note_panel = self.toast_box = None
         self.note_filter = "all"
-        nav = tk.Frame(top, bg=BAR)
-        nav.pack(side="left", padx=20)
         self.nav_buttons = {}
-        for name, icon, cmd in [("Home", "⌂", lambda: self.show("Home")),
-                                ("Mods", "▦", lambda: self.show("Mods")),
-                                ("Mod Browser", "⌕", self.open_browser),
-                                ("Downloads", "⤓", lambda: self.show("Downloads"))]:
-            item = self.nav_tab(nav, name, cmd)
-            item.pack(side="left", padx=2, pady=4)
-            self.nav_buttons[name] = item
-        self.nav_buttons["Optionen"] = gear
+        for name, cmd in [("Home", lambda: self.show("Home")), ("Mods", lambda: self.show("Mods")),
+                          ("Mod Browser", self.open_browser), ("Downloads", lambda: self.show("Downloads"))]:
+            item = self.nav_buttons[name] = self.nav_tab(rail, name, cmd)
+            item.pack(pady=1)
+        gear = self.nav_buttons["Optionen"] = self.nav_tab(rail, "Optionen", lambda: self.show("Optionen"))
+        gear.pack(side="bottom", pady=(1, 6))
+        bell = self.nav_tab(rail, "Meldungen", self.toggle_notifications)
+        bell.pack(side="bottom", pady=1)
+        self.badge = tk.Label(bell, font=(FONT, 7, "bold"), padx=3)
         # Mods-Seite
         head = self.header(self.pages["Mods"], "Mods")
         self.build_home(self.pages["Home"])
@@ -1089,6 +1091,9 @@ class Launcher(tk.Tk):
         self.pages[name].pack(fill="both", expand=True)
         for key, item in self.nav_buttons.items():
             item.config(bg=HOVER if key == name else BAR)
+            item.delete("mark")
+            if key == name:  # Markierungsstreifen am linken Rand
+                item.create_rectangle(0, 6, 4, 54, fill=self.cfg["color"] or ACCENT, width=0, tags="mark")
     def refresh(self):
         """Neu aufbauen; unter Windows wird so lange nicht gezeichnet (kein weißes Aufblitzen)."""
         page = self.pages["Mods"]
@@ -1634,19 +1639,20 @@ class Launcher(tk.Tk):
                 file.unlink(missing_ok=True)
     # --- Optionen & GitHub-Updater ---
     def build_home(self, page):
-        accent = self.cfg["color"] or ACCENT
-        banner = tk.Frame(page, bg=accent, padx=20, pady=16)
+        banner = tk.Canvas(page, height=128, bg=CARD, highlightthickness=0)
         banner.pack(fill="x", pady=(0, 12))
         self.home_banner = banner
         self.base_hint = tk.Label(page, text=T("⚠  Installiere zuerst die Base Files (Modular Mods). Lade sie im Mod Browser herunter."),
                                   bg="#4a3a12", fg="#f0b429", font=(FONT, 10, "bold"), anchor="w", padx=16, pady=10)
-        tk.Button(banner, text=T("GitHub öffnen"), command=lambda: webbrowser.open(REPO_URL), bg="white",
-                  fg="#15181d", relief="flat", bd=0, padx=16, pady=6, cursor="hand2").pack(side="right")
-        for text, size in (("F1 PITLANE", 16), (T("Mod-Launcher für ältere F1-Spiele"), 10)):
-            tk.Label(banner, text=text, bg=accent, fg="white", font=(FONT, size, "bold")).pack(anchor="w")
+        discord = tk.Button(banner, text=T("Discord beitreten"), command=lambda: webbrowser.open(DISCORD_URL),
+                            bg="#5865f2", fg="white", activebackground="#4752c4", activeforeground="white",
+                            relief="flat", bd=0, padx=18, pady=6, cursor="hand2", font=(FONT, 10, "bold"))
+        banner.create_window(26, 100, window=discord, anchor="w")
+        banner.bind("<Configure>", lambda e: self.draw_banner())
+        self.draw_banner()
         lang = self.cfg["language"]
         try:
-            news = (LANG_DIR / f"news_{lang}.txt").read_text(encoding="utf-8-sig")
+            news = (LANG_DIR / f"news_{lang}.txt").read_text(encoding="utf-8-sig").replace("Pitlane 2021!", "F1 Pitlane!")
         except (OSError, UnicodeError):
             news = NEWS[lang]
         log = "\n\n".join(f"{v}   ·   {date}\n{en if lang == 'english' else de}" for v, date, de, en in CHANGELOG)
@@ -1682,41 +1688,67 @@ class Launcher(tk.Tk):
             self.badge.place_forget()
 
     def nav_tab(self, parent, name, command):
-        """Haupt-Tab: gezeichnetes Liniensymbol mit Beschriftung darunter."""
-        tab = tk.Canvas(parent, width=92, height=56, bg=BAR, highlightthickness=0, cursor="hand2")
-        ink = "#aab1bf"
+        """Eintrag der linken Leiste: eigenes Liniensymbol mit Beschriftung."""
+        tab = tk.Canvas(parent, width=96, height=60, bg=BAR, highlightthickness=0, cursor="hand2")
+        ink = "#b7c6e3"
 
         def line(*points):
-            tab.create_line(*[v + (34 if i % 2 == 0 else 6) for i, v in enumerate(points)],
+            tab.create_line(*[v + (36 if i % 2 == 0 else 8) for i, v in enumerate(points)],
                             fill=ink, width=2, capstyle="round", joinstyle="round")
-        if name == "Home":  # Zeitung
-            line(3, 3, 21, 3, 21, 21, 3, 21, 3, 3)
-            line(7, 8, 17, 8)
-            line(7, 12, 17, 12)
-            line(7, 16, 13, 16)
-        elif name == "Mods":  # Puzzleteil
-            line(4, 7, 9, 7, 9, 4, 11, 2, 13, 2, 15, 4, 15, 7, 20, 7, 20, 12, 17, 12, 15, 14,
-                 17, 16, 20, 16, 20, 22, 4, 22, 4, 16, 7, 16, 9, 14, 7, 12, 4, 12, 4, 7)
-        elif name == "Mod Browser":  # Paket mit Lupe
-            line(11, 2, 20, 7, 20, 11)
-            line(11, 2, 2, 7, 2, 17, 11, 22)
-            line(2, 7, 11, 12, 20, 7)
-            line(11, 12, 11, 22)
-            tab.create_oval(48, 20, 57, 29, outline=ink, width=2)
-            line(21, 22, 25, 26)
-        else:  # Download-Pfeil
-            line(12, 3, 12, 15)
-            line(7, 10, 12, 15, 17, 10)
-            line(3, 16, 3, 21, 21, 21, 21, 16)
-        tab.create_text(46, 44, text=T(name), fill=ink, font=(FONT, 9, "bold"))
+
+        def oval(x1, y1, x2, y2):
+            tab.create_oval(x1 + 36, y1 + 8, x2 + 36, y2 + 8, outline=ink, width=2)
+        if name == "Home":  # Rennflagge
+            line(4, 2, 4, 23)
+            line(4, 3, 10, 1, 15, 5, 21, 3, 21, 14, 15, 16, 10, 12, 4, 14)
+            line(12, 4, 12, 13)
+        elif name == "Mods":  # Rennhelm
+            line(3, 19, 3, 12, 5, 6, 10, 3, 16, 4, 21, 9, 22, 19, 3, 19)
+            line(10, 10, 22, 10)
+            line(10, 10, 10, 14, 22, 14)
+        elif name == "Mod Browser":  # Weltkugel
+            oval(2, 2, 22, 22)
+            oval(8, 2, 16, 22)
+            line(3, 12, 21, 12)
+        elif name == "Downloads":  # doppelter Pfeil nach unten
+            line(5, 2, 12, 9, 19, 2)
+            line(5, 10, 12, 17, 19, 10)
+            line(4, 22, 20, 22)
+        elif name == "Meldungen":  # Boxenfunk
+            oval(9, 9, 15, 15)
+            line(12, 15, 12, 23)
+            line(5, 5, 3, 12, 5, 19)
+            line(19, 5, 21, 12, 19, 19)
+        else:  # Schieberegler für Einstellungen
+            for y, knob in ((5, 14), (12, 5), (19, 11)):
+                line(2, y, 22, y)
+                tab.create_oval(knob + 33, y + 5, knob + 39, y + 11, outline=ink, width=2, fill=BAR)
+        tab.create_text(48, 46, text=T(name), fill=ink, font=(FONT, 8, "bold"))
         tab.bind("<Button-1>", lambda e: command())
         return tab
+
+    def draw_banner(self):
+        """Kopfbild der Home-Seite: schräge Streifen und Zielflagge."""
+        banner, color = self.home_banner, self.cfg["color"] or ACCENT
+        width = max(banner.winfo_width(), 600)
+        banner.delete("art")
+        for row in range(8):
+            for col in range(8):
+                if (row + col) % 2 == 0:
+                    x = width - 128 + col * 16
+                    banner.create_rectangle(x, row * 16, x + 16, row * 16 + 16, fill=HOVER, width=0, tags="art")
+        for offset, stripe in ((330, color), (290, HOVER), (264, color)):
+            x = width - offset
+            banner.create_polygon(x, 128, x + 56, 0, x + 72, 0, x + 16, 128, fill=stripe, tags="art")
+        banner.create_text(24, 34, text="F1 PITLANE", anchor="w", fill=TEXT, font=(FONT, 24, "bold italic"), tags="art")
+        banner.create_text(26, 66, text=T("Mod-Launcher für ältere F1-Spiele"), anchor="w", fill=MUTED,
+                           font=(FONT, 11), tags="art")
 
     def show_toast(self, title, text):
         if self.toast_box:
             self.toast_box.destroy()
         box = self.toast_box = tk.Frame(self, bg=HOVER, padx=12, pady=10)
-        box.place(relx=1, x=-12, y=66, anchor="ne", width=320)
+        box.place(relx=1, x=-12, y=12, anchor="ne", width=320)
         tk.Label(box, text="✔", bg=HOVER, fg="#2ecc71", font=(FONT, 14)).pack(side="left", anchor="n", padx=(0, 10))
         for line, style in ((title, "bold"), (text, "normal")):
             tk.Label(box, text=line, bg=HOVER, fg=TEXT, font=(FONT, 10, style), anchor="w",
@@ -1734,7 +1766,7 @@ class Launcher(tk.Tk):
         self.update_badge()
         self.note_panel = tk.Frame(self, bg=CARD, padx=12, pady=10, highlightthickness=1,
                                    highlightbackground=HOVER)
-        self.note_panel.place(relx=1, x=-12, y=66, anchor="ne", width=340, height=380)
+        self.note_panel.place(x=104, rely=1, y=-12, anchor="sw", width=340, height=380)
         self.draw_notifications()
         self.note_panel.lift()
 
@@ -1885,6 +1917,7 @@ class Launcher(tk.Tk):
         red, green, blue = (v / 257 for v in self.winfo_rgb(color))
         fg = "black" if 0.299 * red + 0.587 * green + 0.114 * blue > 140 else "white"
         self.update_badge()
+        self.draw_banner()
         for widget in self.accent_widgets:
             widget.config(bg=color, fg=fg, activebackground=color, activeforeground=fg)
         self.set_play_button()
@@ -2013,7 +2046,7 @@ class Launcher(tk.Tk):
         box = self.popup = tk.Frame(self, bg=CARD, padx=8, pady=8, highlightthickness=1,
                                     highlightbackground=HOVER)
         box.kind = kind
-        box.place(x=8, rely=1, y=-70, anchor="sw")
+        box.place(x=104, rely=1, y=-70, anchor="sw")
 
         def close_and(action):
             box.destroy()
